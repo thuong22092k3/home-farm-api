@@ -2,6 +2,11 @@ import { Module } from '@nestjs/common';
 import { createObserveModule } from '@nestjs/observe';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
+import { PaymentModule } from './modules/payment/payment.module.js';
+import { FarmingDiaryModule } from './modules/farming-diary/farming-diary.module.js';
+import { LogisticsModule } from './modules/logistics/logistics.module.js';
+import { NotificationModule } from './modules/notification/notification.module.js';
+import { AuthModule } from './modules/auth/auth.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -14,6 +19,11 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
       appSecret: 'YOUR_APP_SECRET',
       serviceId: 'home-farm-api',
     }),
+    PaymentModule,
+    FarmingDiaryModule,
+    LogisticsModule,
+    NotificationModule,
+    AuthModule,
   ],
   controllers: [AppController],
   providers: [AppService],
