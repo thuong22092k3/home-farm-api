@@ -13,14 +13,199 @@ describe('AppController (e2e)', () => {
     }).compile();
 
     app = moduleFixture.createNestApplication();
+    app.setGlobalPrefix('api/v1');
     await app.init();
   });
 
-  it('/ (GET)', () => {
+  it('/api/v1 (GET)', () => {
     return request(app.getHttpServer())
-      .get('/')
+      .get('/api/v1')
       .expect(200)
       .expect('Hello World!');
+  });
+
+  it('runs the adoption flow from discovery to season activation', async () => {
+    const plots = await request(app.getHttpServer())
+      .get('/api/v1/plots?status=AVAILABLE')
+      .expect(200);
+    expect(plots.body.length).toBeGreaterThan(0);
+
+    const order = await request(app.getHttpServer())
+      .post('/api/v1/orders')
+      .send({
+        customerId: 'user-customer',
+        plotId: plots.body[0].id,
+        planId: 'plan-seasonal',
+        fulfillmentMethod: 'HOME_DELIVERY',
+      })
+      .expect(201);
+
+    const intent = await request(app.getHttpServer())
+      .post('/api/v1/payments/intents')
+      .send({ orderId: order.body.id, provider: 'MOMO' })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/payments/webhooks/momo')
+      .send({
+        paymentId: intent.body.id,
+        status: 'SUCCEEDED',
+        providerReference: 'momo-test-1',
+      })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .patch(`/api/v1/orders/${order.body.id}/confirm`)
+      .set('x-user-id', 'user-farmer')
+      .send({ farmerId: 'user-farmer' })
+      .expect(200);
+
+    const contract = await request(app.getHttpServer())
+      .post(`/api/v1/contracts/${order.body.id}/activate`)
+      .set('x-user-id', 'user-farmer')
+      .send({ certificateName: 'Gia đình An' })
+      .expect(201);
+
+    expect(contract.body.status).toBe('ACTIVE');
+  });
+
+  it('enforces ADMIN and FARMER portal permissions', async () => {
+    await request(app.getHttpServer())
+      .get('/api/v1/admin/dashboard')
+      .set('x-user-id', 'user-admin')
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .get('/api/v1/admin/dashboard')
+      .set('x-user-id', 'user-farmer')
+      .expect(403);
+
+    await request(app.getHttpServer())
+      .get('/api/v1/farmer/dashboard')
+      .set('x-user-id', 'user-farmer')
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .get('/api/v1/farmer/dashboard')
+      .set('x-user-id', 'user-admin')
+      .expect(403);
+
+    await request(app.getHttpServer()).get('/api/v1/admin/users').expect(401);
+  });
+
+  it('runs the farmer submission and admin approval flow', async () => {
+    const submission = await request(app.getHttpServer())
+      .post('/api/v1/farmer/plots')
+      .set('x-user-id', 'user-farmer')
+      .send({
+        farmId: 'farm-lamdong',
+        cropType: 'Xoài Cát Hòa Lộc',
+        season: 'Xuân 2027',
+        price: 4800000,
+      })
+      .expect(201);
+
+    expect(submission.body.plot.status).toBe('PENDING_APPROVAL');
+
+    await request(app.getHttpServer())
+      .patch(`/api/v1/admin/approvals/${submission.body.approval.id}/decision`)
+      .set('x-user-id', 'user-admin')
+      .send({ decision: 'APPROVED', note: 'Hồ sơ hợp lệ' })
+      .expect(200);
+
+    const plots = await request(app.getHttpServer())
+      .get('/api/v1/farmer/plots')
+      .set('x-user-id', 'user-farmer')
+      .expect(200);
+
+    expect(
+      plots.body.find(
+        (item: { id: string }) => item.id === submission.body.plot.id,
+      ).status,
+    ).toBe('ACTIVE');
+  });
+
+  it('allows farmer registration but requires admin approval before login', async () => {
+    const registration = await request(app.getHttpServer())
+      .post('/api/v1/auth/farmer/register')
+      .send({
+        name: 'Nông dân mới',
+        email: 'new-farmer@homefarm.vn',
+        password: 'secret123',
+        phone: '0900000000',
+        farmName: 'Vườn mới',
+        region: 'Tiền Giang',
+      })
+      .expect(201);
+
+    expect(registration.body.user.role).toBe('FARMER');
+    expect(registration.body.user.status).toBe('PENDING_APPROVAL');
+
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: 'new-farmer@homefarm.vn', password: 'secret123' })
+      .expect(401);
+
+    await request(app.getHttpServer())
+      .patch(`/api/v1/admin/approvals/${registration.body.approvalId}/decision`)
+      .set('x-user-id', 'user-admin')
+      .send({ decision: 'APPROVED' })
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: 'new-farmer@homefarm.vn', password: 'secret123' })
+      .expect(201);
+  });
+
+  it('only lets Super Admin create admins and assign permissions', async () => {
+    await request(app.getHttpServer())
+      .post('/api/v1/admin/users')
+      .set('x-user-id', 'user-admin')
+      .send({
+        name: 'Admin trái phép',
+        email: 'forbidden-admin@homefarm.vn',
+        role: 'ADMIN',
+      })
+      .expect(400);
+
+    const created = await request(app.getHttpServer())
+      .post('/api/v1/super-admin/admins')
+      .set('x-user-id', 'user-super-admin')
+      .send({
+        name: 'Admin báo cáo',
+        email: 'report-admin@homefarm.vn',
+        password: 'secret123',
+        permissions: ['DASHBOARD_READ', 'ANALYTICS_READ'],
+      })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .get('/api/v1/admin/dashboard')
+      .set('x-user-id', created.body.id)
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .get('/api/v1/admin/finance')
+      .set('x-user-id', created.body.id)
+      .expect(403);
+
+    await request(app.getHttpServer())
+      .patch(`/api/v1/super-admin/admins/${created.body.id}/permissions`)
+      .set('x-user-id', 'user-admin')
+      .send({ permissions: ['FINANCE_MANAGE'] })
+      .expect(403);
+
+    await request(app.getHttpServer())
+      .patch(`/api/v1/super-admin/admins/${created.body.id}/permissions`)
+      .set('x-user-id', 'user-super-admin')
+      .send({ permissions: ['DASHBOARD_READ', 'FINANCE_MANAGE'] })
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .get('/api/v1/admin/finance')
+      .set('x-user-id', created.body.id)
+      .expect(200);
   });
 
   afterEach(async () => {

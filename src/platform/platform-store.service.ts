@@ -1,0 +1,278 @@
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { ADMIN_PERMISSIONS, Entity, now } from './domain.js';
+
+export type Collection =
+  | 'users'
+  | 'farms'
+  | 'plots'
+  | 'plans'
+  | 'liveStreams'
+  | 'orders'
+  | 'payments'
+  | 'contracts'
+  | 'diaries'
+  | 'iotReadings'
+  | 'interactions'
+  | 'messages'
+  | 'notifications'
+  | 'qualityChecks'
+  | 'shipments'
+  | 'walletEntries'
+  | 'payouts'
+  | 'reviews'
+  | 'marketListings'
+  | 'harvests'
+  | 'partners'
+  | 'approvals'
+  | 'supportTickets'
+  | 'campaigns'
+  | 'settings'
+  | 'auditLogs'
+  | 'certifications';
+
+@Injectable()
+export class PlatformStore {
+  private readonly data = new Map<Collection, Entity[]>();
+
+  constructor() {
+    const timestamp = now();
+    const base = (id: string, values: Record<string, unknown>): Entity => ({
+      id,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      ...values,
+    });
+    this.data.set('users', [
+      base('user-customer', {
+        name: 'Khách hàng mẫu',
+        email: 'customer@homefarm.vn',
+        password: '123456',
+        role: 'CUSTOMER',
+        status: 'ACTIVE',
+      }),
+      base('user-farmer', {
+        name: 'Nông dân mẫu',
+        email: 'farmer@homefarm.vn',
+        password: '123456',
+        role: 'FARMER',
+        status: 'ACTIVE',
+      }),
+      base('user-admin', {
+        name: 'Quản trị viên mẫu',
+        email: 'admin@homefarm.vn',
+        password: '123456',
+        role: 'ADMIN',
+        status: 'ACTIVE',
+        permissions: ADMIN_PERMISSIONS,
+        createdBy: 'user-super-admin',
+      }),
+      base('user-super-admin', {
+        name: 'Super Admin',
+        email: 'superadmin@homefarm.vn',
+        password: '123456',
+        role: 'SUPER_ADMIN',
+        status: 'ACTIVE',
+        permissions: [...ADMIN_PERMISSIONS, 'ADMINS_MANAGE'],
+      }),
+    ]);
+    this.data.set('farms', [
+      base('farm-lamdong', {
+        name: 'Vườn xanh Lâm Đồng',
+        region: 'Lâm Đồng',
+        certifications: ['VietGAP'],
+        farmerId: 'user-farmer',
+        latitude: 11.9404,
+        longitude: 108.4583,
+      }),
+    ]);
+    this.data.set('plots', [
+      base('plot-tomato-01', {
+        farmId: 'farm-lamdong',
+        cropType: 'Cà chua',
+        season: 'Đông Xuân',
+        price: 2400000,
+        status: 'AVAILABLE',
+        expectedHarvestAt: '2027-02-20',
+      }),
+      base('plot-strawberry-01', {
+        farmId: 'farm-lamdong',
+        cropType: 'Dâu tây',
+        season: 'Đông Xuân',
+        price: 3600000,
+        status: 'AVAILABLE',
+        expectedHarvestAt: '2027-01-30',
+      }),
+    ]);
+    this.data.set('plans', [
+      base('plan-seasonal', {
+        name: 'Thuê theo vụ',
+        type: 'SEASONAL',
+        durationMonths: 3,
+        priceMultiplier: 1,
+      }),
+      base('plan-guaranteed', {
+        name: 'Nhận cam kết',
+        type: 'GUARANTEED',
+        durationMonths: 6,
+        priceMultiplier: 1.25,
+        minimumYieldKg: 20,
+      }),
+      base('plan-gift', {
+        name: 'Gói tặng quà',
+        type: 'GIFT',
+        durationMonths: 3,
+        priceMultiplier: 1.15,
+        includesCertificate: true,
+      }),
+      base('plan-experience', {
+        name: 'Trải nghiệm vườn',
+        type: 'EXPERIENCE',
+        durationMonths: 3,
+        priceMultiplier: 1.2,
+        includesFarmVisit: true,
+      }),
+    ]);
+    this.data.set('partners', [
+      base('partner-lamdong', {
+        name: 'Vườn xanh Lâm Đồng',
+        type: 'FARM',
+        ownerId: 'user-farmer',
+        region: 'Lâm Đồng',
+        status: 'ACTIVE',
+        certifications: ['VietGAP'],
+      }),
+    ]);
+    this.data.set('settings', [
+      base('platform-settings', {
+        platformFeePercent: 10,
+        payoutCycle: 'WEEKLY',
+        diaryUpdatesPerWeek: 3,
+        iotTemperatureMax: 35,
+        iotSoilMoistureMin: 35,
+      }),
+    ]);
+    for (const name of [
+      'liveStreams',
+      'orders',
+      'payments',
+      'contracts',
+      'diaries',
+      'iotReadings',
+      'interactions',
+      'messages',
+      'notifications',
+      'qualityChecks',
+      'shipments',
+      'walletEntries',
+      'payouts',
+      'reviews',
+      'marketListings',
+      'harvests',
+      'approvals',
+      'supportTickets',
+      'campaigns',
+      'auditLogs',
+      'certifications',
+    ] as Collection[]) {
+      this.data.set(name, []);
+    }
+  }
+
+  list(collection: Collection, filters: Record<string, unknown> = {}) {
+    return this.requireCollection(collection).filter((item) =>
+      Object.entries(filters).every(
+        ([key, value]) =>
+          value === undefined ||
+          value === '' ||
+          this.searchText(item[key]).includes(this.searchText(value)),
+      ),
+    );
+  }
+
+  get(collection: Collection, id: string) {
+    const item = this.requireCollection(collection).find(
+      (candidate) => candidate.id === id,
+    );
+    if (!item) throw new NotFoundException(`${collection}:${id} not found`);
+    return item;
+  }
+
+  findOne(collection: Collection, predicate: (item: Entity) => boolean) {
+    return this.requireCollection(collection).find(predicate);
+  }
+
+  create(collection: Collection, values: Record<string, unknown>) {
+    const timestamp = now();
+    const item: Entity = {
+      id: randomUUID(),
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      ...values,
+    };
+    this.requireCollection(collection).push(item);
+    return item;
+  }
+
+  update(collection: Collection, id: string, values: Record<string, unknown>) {
+    const item = this.get(collection, id);
+    Object.assign(item, values, { updatedAt: now() });
+    return item;
+  }
+
+  requireFields(body: Record<string, unknown>, fields: string[]) {
+    const missing = fields.filter(
+      (field) => body[field] === undefined || body[field] === '',
+    );
+    if (missing.length)
+      throw new BadRequestException(`Missing fields: ${missing.join(', ')}`);
+  }
+
+  notify(
+    userId: string,
+    type: string,
+    title: string,
+    data: Record<string, unknown> = {},
+  ) {
+    return this.create('notifications', {
+      userId,
+      type,
+      title,
+      data,
+      readAt: null,
+    });
+  }
+
+  audit(
+    actorId: string,
+    action: string,
+    resourceType: string,
+    resourceId: string,
+    changes: Record<string, unknown> = {},
+  ) {
+    return this.create('auditLogs', {
+      actorId,
+      action,
+      resourceType,
+      resourceId,
+      changes,
+    });
+  }
+
+  private requireCollection(collection: Collection) {
+    const items = this.data.get(collection);
+    if (!items) throw new Error(`Unknown collection ${collection}`);
+    return items;
+  }
+
+  private searchText(value: unknown) {
+    if (value === null || value === undefined) return '';
+    return typeof value === 'object'
+      ? JSON.stringify(value).toLowerCase()
+      : `${value as string | number | boolean}`.toLowerCase();
+  }
+}

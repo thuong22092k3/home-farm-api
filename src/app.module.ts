@@ -7,11 +7,18 @@ import { FarmingDiaryModule } from './modules/farming-diary/farming-diary.module
 import { LogisticsModule } from './modules/logistics/logistics.module.js';
 import { NotificationModule } from './modules/notification/notification.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
+import { PlatformModule } from './platform/platform.module.js';
+import { CommerceModule } from './modules/commerce/commerce.module.js';
+import { LivestreamModule } from './modules/livestream/livestream.module.js';
+import { MarketplaceModule } from './modules/marketplace/marketplace.module.js';
+import { AdminModule } from './modules/admin/admin.module.js';
+import { FarmerModule } from './modules/farmer/farmer.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
 @Module({
   imports: [
+    PlatformModule,
     // Distributed tracing, auto-correlated logs, request/job metrics, error
     // telemetry, alarms, and more — out of the box. Sign up at https://observe.nestjs.com
     ObserveModule.forRoot({
@@ -24,6 +31,11 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     LogisticsModule,
     NotificationModule,
     AuthModule,
+    CommerceModule,
+    LivestreamModule,
+    MarketplaceModule,
+    AdminModule,
+    FarmerModule,
   ],
   controllers: [AppController],
   providers: [AppService],

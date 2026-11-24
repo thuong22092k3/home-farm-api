@@ -23,7 +23,35 @@
 
 ## Description
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+NestJS MVP API cho nền tảng "Trang trại tại nhà": nhận nuôi cây/lô đất, nhật ký canh tác, IoT/AI, thanh toán, thu hoạch, QA/QC và giao nhận D2C.
+
+Tất cả endpoint dùng prefix `api/v1`. Dữ liệu hiện được lưu in-memory và có sẵn tài khoản/ruộng mẫu để frontend tích hợp ngay; lớp lưu trữ có thể được thay bằng PostgreSQL/MongoDB mà không đổi contract controller.
+
+### API groups
+
+- Auth: `/auth/register`, `/auth/login`, `/auth/me`
+- Discovery and subscription: `/farms`, `/plots`, `/plans`, `/orders`, `/contracts`
+- Payment and farmer wallet: `/payments`, `/farmer-wallet`
+- Farming: `/diaries`, `/iot/readings`, `/plots/:id/timeline`, `/plots/:id/yield-forecasts`
+- Live and engagement: `/livestreams`, `/interactions`, `/messages`, `/notifications`
+- Harvest and fulfillment: `/harvests`, `/quality-checks`, `/shipments`
+- After-sales and community market: `/reviews`, `/market-listings`
+
+Các callback VNPay/Momo, kết quả AI, IoT và trạng thái logistics được thiết kế thành endpoint adapter để có thể nối nhà cung cấp thật sau này.
+
+## Diagrams
+
+Xem [logic architecture, ERD, activity, class, sequence và status diagrams](docs/architecture-diagrams.md).
+
+Xem [ma trận API tích hợp Home Farm Portal và phân quyền](docs/portal-api-matrix.md).
+
+### Prototype accounts
+
+- Super Admin: `superadmin@homefarm.vn` / `123456`
+- Admin: `admin@homefarm.vn` / `123456`
+- Farmer: `farmer@homefarm.vn` / `123456`
+
+Farmer mới đăng ký qua `POST /api/v1/auth/farmer/register` và phải được Admin duyệt. Admin mới chỉ được tạo qua namespace `/api/v1/super-admin`.
 
 ## Project setup
 
