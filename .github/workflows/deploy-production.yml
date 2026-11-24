@@ -1,4 +1,4 @@
-name: Deploy Production
+name: Deploy Production to Vercel
 
 on:
   workflow_run:
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   deploy:
-    name: Deploy to Mau
+    name: Deploy API to Vercel
     if: >-
       ${{
         github.event.workflow_run.conclusion == 'success' &&
@@ -31,8 +31,10 @@ jobs:
       name: production
 
     env:
-      MAU_KEY: ${{ secrets.MAU_KEY }}
-      MAU_SECRET: ${{ secrets.MAU_SECRET }}
+      CI: true
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
 
     steps:
       - name: Checkout verified commit
@@ -45,8 +47,30 @@ jobs:
         with:
           bun-version: 1.3.2
 
+      - name: Validate Vercel credentials
+        shell: bash
+        run: |
+          if [[ -z "${VERCEL_TOKEN}" ]]; then
+            echo "::error::Missing VERCEL_TOKEN in the production environment secrets."
+            exit 1
+          fi
+          if [[ -z "${VERCEL_ORG_ID}" ]]; then
+            echo "::error::Missing VERCEL_ORG_ID in the production environment secrets."
+            exit 1
+          fi
+          if [[ -z "${VERCEL_PROJECT_ID}" ]]; then
+            echo "::error::Missing VERCEL_PROJECT_ID in the production environment secrets."
+            exit 1
+          fi
+
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: Pull Vercel project settings
+        run: bunx vercel pull --yes --environment=production --token="${VERCEL_TOKEN}"
+
+      - name: Build production deployment
+        run: bunx vercel build --prod --token="${VERCEL_TOKEN}"
+
       - name: Deploy verified commit
-        run: bun run deploy
+        run: bunx vercel deploy --prebuilt --prod --token="${VERCEL_TOKEN}"

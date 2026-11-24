@@ -9,7 +9,7 @@
   "packageManager": "bun@1.3.2",
   "scripts": {
     "build": "nest build",
-    "deploy": "mau deploy --dockerfile Dockerfile --wait-for-service-stability",
+    "deploy": "bunx vercel deploy --prod --yes",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "start": "nest start",
     "start:dev": "nest start --watch",
@@ -43,7 +43,6 @@
   },
   "devDependencies": {
     "@nestjs/cli": "^12.0.0",
-    "@nestjs/mau": "^0.2.6",
     "@nestjs/schematics": "^12.0.0",
     "@nestjs/testing": "^12.0.1",
     "@types/express": "^5.0.0",
