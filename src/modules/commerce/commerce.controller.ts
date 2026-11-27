@@ -68,6 +68,9 @@ export class CommerceController {
       ...body,
       total,
       status: 'PENDING_PAYMENT',
+      paymentMethod: null,
+      paymentStatus: 'PENDING',
+      paymentExpiresAt: Date.now() + 15 * 60 * 1000,
       harvestDate: plot.expectedHarvestAt,
     });
   }
@@ -85,8 +88,14 @@ export class CommerceController {
   @Roles('FARMER')
   confirm(@Param('id') id: string, @Body() body: Record<string, unknown>) {
     const order = this.store.get('orders', id);
-    if (order.status !== 'PAID')
-      throw new BadRequestException('Only paid orders can be confirmed');
+    if (
+      order.status !== 'PAID' &&
+      !(
+        order.status === 'AWAITING_FARMER_CONFIRMATION' &&
+        order.paymentMethod === 'COD'
+      )
+    )
+      throw new BadRequestException('Order is not ready for confirmation');
     this.store.update('plots', String(order.plotId), {
       status: 'ADOPTED',
       customerId: order.customerId,
@@ -105,7 +114,11 @@ export class CommerceController {
   @Patch('orders/:id/cancel')
   cancel(@Param('id') id: string, @Body() body: Record<string, unknown>) {
     const order = this.store.get('orders', id);
-    if (['HARVESTED', 'COMPLETED'].includes(String(order.status)))
+    if (
+      ['HARVESTED', 'COMPLETED', 'EXPIRED', 'CANCELLED'].includes(
+        String(order.status),
+      )
+    )
       throw new BadRequestException('Order can no longer be cancelled');
     this.store.update('plots', String(order.plotId), {
       status: 'AVAILABLE',

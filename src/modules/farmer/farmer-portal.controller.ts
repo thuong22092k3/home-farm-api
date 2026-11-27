@@ -99,8 +99,14 @@ export class FarmerPortalController {
   confirmOrder(@Param('id') id: string, @CurrentUser() farmer: Entity) {
     const order = this.store.get('orders', id);
     this.assertOwnsPlot(farmer.id, String(order.plotId));
-    if (order.status !== 'PAID')
-      throw new ForbiddenException('Only paid orders can be confirmed');
+    if (
+      order.status !== 'PAID' &&
+      !(
+        order.status === 'AWAITING_FARMER_CONFIRMATION' &&
+        order.paymentMethod === 'COD'
+      )
+    )
+      throw new ForbiddenException('Order is not ready for confirmation');
     this.store.update('plots', String(order.plotId), {
       status: 'ADOPTED',
       customerId: order.customerId,

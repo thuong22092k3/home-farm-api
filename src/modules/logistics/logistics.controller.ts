@@ -8,8 +8,12 @@ import {
   Patch,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import { PlatformStore } from '../../platform/platform-store.service.js';
+import { PortalAuthGuard } from '../../platform/auth/portal-auth.guard.js';
+import { RolesGuard } from '../../platform/auth/roles.guard.js';
+import { Roles } from '../../platform/auth/roles.decorator.js';
 
 @Controller()
 export class LogisticsController {
@@ -93,15 +97,32 @@ export class LogisticsController {
     return this.store.list('shipments', query);
   }
   @Patch('shipments/:id/status')
+  @UseGuards(PortalAuthGuard, RolesGuard)
+  @Roles('LOGISTICS', 'ADMIN', 'SUPER_ADMIN')
   shipmentStatus(
     @Param('id') id: string,
     @Body() body: Record<string, unknown>,
   ) {
-    const shipment = this.store.update('shipments', id, body);
+    const shipment = this.store.get('shipments', id);
     if (['DELIVERED', 'PICKED_UP'].includes(String(body.status))) {
-      const order = this.store.update('orders', String(shipment.orderId), {
+      const order = this.store.get('orders', String(shipment.orderId));
+      if (order.status === 'COMPLETED' && order.shipmentId === id)
+        return shipment;
+      if (order.status !== 'FULFILLING' || order.shipmentId !== id)
+        throw new BadRequestException('Shipment is not active for this order');
+      if (
+        order.paymentMethod === 'COD' &&
+        (body.status !== 'DELIVERED' || body.codCollected !== true)
+      )
+        throw new BadRequestException(
+          'Confirm COD collection before completing delivery',
+        );
+      this.store.update('orders', order.id, {
         status: 'COMPLETED',
         completedAt: new Date().toISOString(),
+        ...(order.paymentMethod === 'COD'
+          ? { paymentStatus: 'PAID', paidAt: new Date().toISOString() }
+          : {}),
       });
       const farm = this.store.get(
         'farms',
@@ -120,6 +141,6 @@ export class LogisticsController {
         { orderId: order.id },
       );
     }
-    return shipment;
+    return this.store.update('shipments', id, { status: body.status });
   }
 }
