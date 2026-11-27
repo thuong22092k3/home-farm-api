@@ -90,6 +90,7 @@ $ bun run test:cov
 ### Sandbox checkout
 
 Set `PAYMENT_SANDBOX_ENABLED=true` on the demo API. No merchant credentials required.
+On Vercel, set this variable for Production in the `home-farm-api` project before deploying to `home-farm-api.vercel.app`.
 After creating an order, call `POST /api/v1/payments/intents` as the customer
 with `orderId` and `provider` (`MOMO`, `VNPAY`, or `MOBILE_BANKING`).
 Online methods use a local
