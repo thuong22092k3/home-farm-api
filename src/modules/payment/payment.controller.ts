@@ -23,6 +23,7 @@ import { RolesGuard } from '../../platform/auth/roles.guard.js';
 import { Roles } from '../../platform/auth/roles.decorator.js';
 import { CurrentUser } from '../../platform/auth/current-user.decorator.js';
 import type { Entity } from '../../platform/domain.js';
+import { sandboxPage } from './sandbox-page.js';
 
 const sandboxMethods = new Map([
   ['MOMO', 'Ví MoMo'],
@@ -92,11 +93,17 @@ export class PaymentController {
       'vi-VN',
       { timeZone: 'Asia/Ho_Chi_Minh' },
     );
-    const amount = `<p>Số tiền mô phỏng: ${Number(payment.amount).toLocaleString('vi-VN')} ₫</p><p>Hạn thanh toán: ${expires} (giờ Việt Nam).</p>`;
+    const summary = `<dl class="summary">
+      <dt>Số tiền mô phỏng</dt><dd class="total">${Number(payment.amount).toLocaleString('vi-VN')} ₫</dd>
+      <dt class="deadline">Hạn thanh toán · giờ Việt Nam</dt><dd>${expires}</dd>
+    </dl>`;
     if (scan === '1') {
-      return this.page(
-        `Xác nhận giao dịch demo · ${method}`,
-        `${amount}<form method="post"><button type="submit">Thanh toán bằng ${method}</button></form>`,
+      return sandboxPage(
+        `Xác nhận · ${method}`,
+        `<div class="layout">${summary}<section class="checkout">
+          <h2>Xác nhận thanh toán</h2>
+          <form method="post"><button class="button" type="submit">Thanh toán bằng ${method}</button></form>
+        </section></div>`,
       );
     }
     const origin =
@@ -108,12 +115,17 @@ export class PaymentController {
     scanUrl.searchParams.set('token', token);
     scanUrl.searchParams.set('scan', '1');
     const qr = await QRCode.toDataURL(scanUrl.href);
-    return this.page(
+    return sandboxPage(
       `Thanh toán thử nghiệm · ${method}`,
-      `${amount}<p>Quét mã QR bằng camera điện thoại để mở trang xác nhận demo.</p>
-      <img src="${qr}" width="256" height="256" alt="Mã QR thanh toán thử nghiệm">
-      <p><a href="?token=${encodeURIComponent(token)}&amp;scan=1">Tiếp tục thanh toán trên thiết bị này</a></p>
-      <p>Nếu đóng trang, đơn tiếp tục chờ thanh toán đến khi hết hạn.</p>`,
+      `<div class="layout">${summary}<section class="checkout">
+        <h2>Tiếp tục thanh toán</h2>
+        <a class="button" href="?token=${encodeURIComponent(token)}&amp;scan=1">Tiếp tục trên thiết bị này</a>
+        <figure>
+          <img class="qr" src="${qr}" width="256" height="256" alt="Mã QR mở trang xác nhận thanh toán demo">
+          <figcaption>Hoặc quét QR bằng camera điện thoại.</figcaption>
+        </figure>
+        <p class="note">Nếu đóng trang, đơn tiếp tục chờ thanh toán đến khi hết hạn.</p>
+      </section></div>`,
     );
   }
 
@@ -180,15 +192,12 @@ export class PaymentController {
         : status === 'EXPIRED'
           ? 'Giao dịch đã hết hạn'
           : 'Lượt thanh toán đã kết thúc';
-    return this.page(
+    return sandboxPage(
       title,
-      '<p>Bạn có thể quay lại ứng dụng để kiểm tra đơn hàng.</p>',
+      '<p class="result">Bạn có thể quay lại ứng dụng để kiểm tra đơn hàng.</p>',
     );
   }
 
-  private page(title: string, content: string) {
-    return `<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><main><h1>${title}</h1><p>Chế độ demo · Không phát sinh giao dịch thật.</p>${content}</main></html>`;
-  }
   @Get('payments')
   @Paginated('payment.payments')
   list(@Query() query: Record<string, string>) {
