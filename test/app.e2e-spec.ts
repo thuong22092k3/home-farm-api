@@ -42,17 +42,23 @@ describe('AppController (e2e)', () => {
 
     const intent = await request(app.getHttpServer())
       .post('/api/v1/payments/intents')
+      .set('x-user-id', 'user-customer')
       .send({ orderId: order.body.id, provider: 'MOMO' })
       .expect(201);
 
+    const checkoutUrl = String(intent.body.checkoutUrl);
     await request(app.getHttpServer())
-      .post('/api/v1/payments/webhooks/momo')
-      .send({
-        paymentId: intent.body.id,
-        status: 'SUCCEEDED',
-        providerReference: 'momo-test-1',
-      })
-      .expect(201);
+      .get(checkoutUrl)
+      .expect(200)
+      .expect(/data:image\/png;base64/);
+    await request(app.getHttpServer())
+      .post(checkoutUrl.split('?')[0])
+      .send({ status: 'SUCCEEDED' })
+      .expect(404);
+    await request(app.getHttpServer())
+      .post(`${checkoutUrl}&scan=1`)
+      .expect(200)
+      .expect(/Thanh toán thử thành công/);
 
     await request(app.getHttpServer())
       .patch(`/api/v1/orders/${order.body.id}/confirm`)
@@ -228,6 +234,47 @@ describe('AppController (e2e)', () => {
     await request(app.getHttpServer())
       .get('/api/v1/plots?size=101')
       .expect(400);
+  });
+
+  it('releases unpaid reservations after 15 minutes and excludes them from orders', async () => {
+    const http = request(app.getHttpServer());
+    const { body: order } = await http
+      .post('/api/v1/orders')
+      .send({
+        customerId: 'user-customer',
+        plotId: 'plot-tomato-01',
+        planId: 'plan-seasonal',
+        fulfillmentMethod: 'HOME_DELIVERY',
+      })
+      .expect(201);
+    const { body: payment } = await http
+      .post('/api/v1/payments/intents')
+      .set('x-user-id', 'user-customer')
+      .send({ orderId: order.id, provider: 'VNPAY' })
+      .expect(201);
+    const checkoutUrl = String(payment.checkoutUrl);
+    await http.get(checkoutUrl).expect(200);
+    await http
+      .get(`/api/v1/orders/${order.id}`)
+      .expect(200)
+      .expect(/PENDING_PAYMENT/);
+    const clock = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(Number(payment.expiresAt));
+    try {
+      await http
+        .post(`${checkoutUrl}&scan=1`)
+        .expect(200)
+        .expect(/Giao dịch đã hết hạn/);
+      const orders = await http.get('/api/v1/orders').expect(200);
+      expect(orders.body.totalItems).toBe(0);
+      await http
+        .get('/api/v1/plots/plot-tomato-01')
+        .expect(200)
+        .expect(/AVAILABLE/);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   afterEach(async () => {

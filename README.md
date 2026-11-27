@@ -87,6 +87,26 @@ $ bun run test:cov
 
 ## Deployment
 
+### Sandbox checkout
+
+Set `PAYMENT_SANDBOX_ENABLED=true` on the demo API. No merchant credentials required.
+After creating an order, call `POST /api/v1/payments/intents` as the customer
+with `orderId` and `provider` (`MOMO`, `VNPAY`, or `MOBILE_BANKING`).
+Online methods use a local
+simulation with no provider credentials or real transactions.
+Resolve the returned `checkoutUrl` against the API origin and open it in the
+browser. Treat that URL as private. Scan the QR with a phone camera to open
+the demo confirmation page, or continue on the current device. Closing the page
+leaves the order pending.
+The 15-minute deadline starts when the order reserves the plot.
+Expired orders remain available by ID for status checks, are omitted from lists,
+and release their reserved plot on the next relevant API request.
+For phone testing, set `PAYMENT_SANDBOX_ORIGIN` to the reachable API origin
+(for example the computer's LAN address with the API port).
+
+The demo uses the in-memory store, so the order and payment must be handled
+by the same running instance. Use a local API for reliable testing.
+
 Production is deployed to Vercel as a Node.js serverless function through `api/index.ts`.
 
 Required GitHub environment secrets for the `production` environment:

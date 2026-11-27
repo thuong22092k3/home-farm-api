@@ -185,18 +185,22 @@ export class PlatformStore {
   }
 
   list(collection: Collection, filters: Record<string, unknown> = {}) {
-    return this.requireCollection(collection).filter((item) =>
-      Object.entries(filters).every(
-        ([key, value]) =>
-          paginationKeys.has(key) ||
-          value === undefined ||
-          value === '' ||
-          this.searchText(item[key]).includes(this.searchText(value)),
-      ),
+    this.expireReservations();
+    return this.requireCollection(collection).filter(
+      (item) =>
+        !(collection === 'orders' && item.status === 'EXPIRED') &&
+        Object.entries(filters).every(
+          ([key, value]) =>
+            paginationKeys.has(key) ||
+            value === undefined ||
+            value === '' ||
+            this.searchText(item[key]).includes(this.searchText(value)),
+        ),
     );
   }
 
   get(collection: Collection, id: string) {
+    this.expireReservations();
     const item = this.requireCollection(collection).find(
       (candidate) => candidate.id === id,
     );
@@ -205,7 +209,32 @@ export class PlatformStore {
   }
 
   findOne(collection: Collection, predicate: (item: Entity) => boolean) {
+    this.expireReservations();
     return this.requireCollection(collection).find(predicate);
+  }
+
+  private expireReservations() {
+    const time = Date.now();
+    for (const order of this.requireCollection('orders')) {
+      if (
+        order.status !== 'PENDING_PAYMENT' ||
+        typeof order.paymentExpiresAt !== 'number' ||
+        order.paymentExpiresAt > time
+      )
+        continue;
+      const updatedAt = new Date(time).toISOString();
+      Object.assign(order, { status: 'EXPIRED', updatedAt });
+      const plot = this.requireCollection('plots').find(
+        (item) => item.id === order.plotId,
+      );
+      if (plot?.status === 'RESERVED')
+        Object.assign(plot, { status: 'AVAILABLE', updatedAt });
+      for (const payment of this.requireCollection('payments')) {
+        if (payment.orderId === order.id && payment.status === 'PENDING') {
+          Object.assign(payment, { status: 'EXPIRED', updatedAt });
+        }
+      }
+    }
   }
 
   create(collection: Collection, values: Record<string, unknown>) {
