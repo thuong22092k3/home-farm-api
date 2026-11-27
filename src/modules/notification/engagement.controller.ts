@@ -1,3 +1,4 @@
+import { Paginated } from '../../platform/pagination.js';
 import {
   Body,
   Controller,
@@ -24,6 +25,7 @@ export class EngagementController {
     return this.store.create('interactions', body);
   }
   @Get('interactions')
+  @Paginated('engagement.interactions')
   interactions(@Query() query: Record<string, string>) {
     return this.store.list('interactions', query);
   }
@@ -40,10 +42,12 @@ export class EngagementController {
     return message;
   }
   @Get('messages')
+  @Paginated('engagement.messages')
   messages(@Query() query: Record<string, string>) {
     return this.store.list('messages', query);
   }
   @Get('notifications')
+  @Paginated('engagement.notifications')
   notifications(@Query() query: Record<string, string>) {
     return this.store.list('notifications', query);
   }

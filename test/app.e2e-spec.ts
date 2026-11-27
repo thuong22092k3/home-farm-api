@@ -28,13 +28,13 @@ describe('AppController (e2e)', () => {
     const plots = await request(app.getHttpServer())
       .get('/api/v1/plots?status=AVAILABLE')
       .expect(200);
-    expect(plots.body.length).toBeGreaterThan(0);
+    expect(plots.body.data.length).toBeGreaterThan(0);
 
     const order = await request(app.getHttpServer())
       .post('/api/v1/orders')
       .send({
         customerId: 'user-customer',
-        plotId: plots.body[0].id,
+        plotId: plots.body.data[0].id,
         planId: 'plan-seasonal',
         fulfillmentMethod: 'HOME_DELIVERY',
       })
@@ -119,7 +119,7 @@ describe('AppController (e2e)', () => {
       .expect(200);
 
     expect(
-      plots.body.find(
+      plots.body.data.find(
         (item: { id: string }) => item.id === submission.body.plot.id,
       ).status,
     ).toBe('ACTIVE');
@@ -206,6 +206,28 @@ describe('AppController (e2e)', () => {
       .get('/api/v1/admin/finance')
       .set('x-user-id', created.body.id)
       .expect(200);
+  });
+
+  it('paginates the filtered list and rejects invalid sizes', async () => {
+    const response = await request(app.getHttpServer())
+      .get(
+        '/api/v1/plots?status=AVAILABLE&page=2&size=1&sortBy=id&sortDirection=ASC',
+      )
+      .expect(200);
+    expect(response.body).toMatchObject({
+      success: true,
+      code: 200,
+      page: 2,
+      size: 1,
+      totalItems: 2,
+      totalPages: 2,
+      hasNext: false,
+      hasPrevious: true,
+      data: [{ id: 'plot-tomato-01' }],
+    });
+    await request(app.getHttpServer())
+      .get('/api/v1/plots?size=101')
+      .expect(400);
   });
 
   afterEach(async () => {

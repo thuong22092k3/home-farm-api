@@ -1,3 +1,4 @@
+import { Paginated } from '../../platform/pagination.js';
 import {
   BadRequestException,
   Body,
@@ -65,6 +66,7 @@ export class PaymentController {
     return updated;
   }
   @Get('payments')
+  @Paginated('payment.payments')
   list(@Query() query: Record<string, string>) {
     return this.store.list('payments', query);
   }

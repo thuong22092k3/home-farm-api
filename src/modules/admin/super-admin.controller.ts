@@ -1,3 +1,4 @@
+import { Paginated } from '../../platform/pagination.js';
 import {
   BadRequestException,
   Body,
@@ -23,11 +24,13 @@ export class SuperAdminController {
   constructor(private readonly store: PlatformStore) {}
 
   @Get('permissions')
+  @Paginated('super-admin.permissions')
   permissions() {
     return [...ADMIN_PERMISSIONS, 'ADMINS_MANAGE'];
   }
 
   @Get('admins')
+  @Paginated('super-admin.admins')
   admins() {
     return this.store
       .list('users')

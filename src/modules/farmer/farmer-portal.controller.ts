@@ -1,3 +1,4 @@
+import { Paginated } from '../../platform/pagination.js';
 import {
   Body,
   Controller,
@@ -71,6 +72,7 @@ export class FarmerPortalController {
   }
 
   @Get('orders')
+  @Paginated('farmer-portal.orders')
   orders(
     @CurrentUser() farmer: Entity,
     @Query() query: Record<string, string>,
@@ -117,6 +119,7 @@ export class FarmerPortalController {
   }
 
   @Get('plots')
+  @Paginated('farmer-portal.plots')
   plots(@CurrentUser() farmer: Entity, @Query() query: Record<string, string>) {
     const farmIds = new Set(this.farmerFarms(farmer.id).map((item) => item.id));
     return this.store
@@ -155,6 +158,7 @@ export class FarmerPortalController {
   }
 
   @Get('journal')
+  @Paginated('farmer-portal.journal')
   journal(
     @CurrentUser() farmer: Entity,
     @Query() query: Record<string, string>,
@@ -214,6 +218,7 @@ export class FarmerPortalController {
   }
 
   @Get('ai')
+  @Paginated('farmer-portal.ai')
   ai(@CurrentUser() farmer: Entity) {
     const plotIds = new Set(this.farmerPlots(farmer.id).map((item) => item.id));
     return this.store
@@ -241,6 +246,7 @@ export class FarmerPortalController {
   }
 
   @Get('livestreams')
+  @Paginated('farmer-portal.livestreams')
   livestreams(
     @CurrentUser() farmer: Entity,
     @Query() query: Record<string, string>,
@@ -283,6 +289,7 @@ export class FarmerPortalController {
   }
 
   @Get('harvests')
+  @Paginated('farmer-portal.harvests')
   harvests(@CurrentUser() farmer: Entity) {
     return {
       harvests: this.store.list('harvests', { farmerId: farmer.id }),

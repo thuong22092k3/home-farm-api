@@ -1,3 +1,4 @@
+import { Paginated } from '../../platform/pagination.js';
 import {
   BadRequestException,
   Body,
@@ -60,6 +61,7 @@ export class LogisticsController {
     return check;
   }
   @Get('quality-checks')
+  @Paginated('logistics.quality-checks')
   qualityChecks(@Query() query: Record<string, string>) {
     return this.store.list('qualityChecks', query);
   }
@@ -86,6 +88,7 @@ export class LogisticsController {
     return shipment;
   }
   @Get('shipments')
+  @Paginated('logistics.shipments')
   shipments(@Query() query: Record<string, string>) {
     return this.store.list('shipments', query);
   }

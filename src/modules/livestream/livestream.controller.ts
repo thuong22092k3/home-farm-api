@@ -1,3 +1,4 @@
+import { Paginated } from '../../platform/pagination.js';
 import {
   Body,
   Controller,
@@ -34,6 +35,7 @@ export class LivestreamController {
     });
   }
   @Get()
+  @Paginated('livestream.list')
   list(@Query() query: Record<string, string>) {
     return this.store.list('liveStreams', query);
   }
