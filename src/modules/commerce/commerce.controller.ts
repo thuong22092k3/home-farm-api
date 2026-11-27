@@ -1,3 +1,4 @@
+import { Paginated } from '../../platform/pagination.js';
 import {
   BadRequestException,
   Body,
@@ -19,6 +20,7 @@ export class CommerceController {
   constructor(private readonly store: PlatformStore) {}
 
   @Get('farms')
+  @Paginated('commerce.farms')
   farms(@Query() query: Record<string, string>) {
     return this.store.list('farms', query);
   }
@@ -30,6 +32,7 @@ export class CommerceController {
     };
   }
   @Get('plots')
+  @Paginated('commerce.plots')
   plots(@Query() query: Record<string, string>) {
     return this.store.list('plots', query);
   }
@@ -38,6 +41,7 @@ export class CommerceController {
     return this.store.get('plots', id);
   }
   @Get('plans')
+  @Paginated('commerce.plans')
   plans() {
     return this.store.list('plans');
   }
@@ -68,6 +72,7 @@ export class CommerceController {
     });
   }
   @Get('orders')
+  @Paginated('commerce.orders')
   orders(@Query() query: Record<string, string>) {
     return this.store.list('orders', query);
   }
@@ -145,6 +150,7 @@ export class CommerceController {
     return contract;
   }
   @Get('contracts')
+  @Paginated('commerce.contracts')
   contracts(@Query() query: Record<string, string>) {
     return this.store.list('contracts', query);
   }

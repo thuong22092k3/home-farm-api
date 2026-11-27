@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { paginationKeys } from './pagination.js';
 import { ADMIN_PERMISSIONS, Entity, now } from './domain.js';
 
 export type Collection =
@@ -187,6 +188,7 @@ export class PlatformStore {
     return this.requireCollection(collection).filter((item) =>
       Object.entries(filters).every(
         ([key, value]) =>
+          paginationKeys.has(key) ||
           value === undefined ||
           value === '' ||
           this.searchText(item[key]).includes(this.searchText(value)),

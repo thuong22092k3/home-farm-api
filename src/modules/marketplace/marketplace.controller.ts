@@ -1,3 +1,4 @@
+import { Paginated } from '../../platform/pagination.js';
 import {
   Body,
   Controller,
@@ -18,6 +19,7 @@ export class MarketplaceController {
     return this.store.create('reviews', body);
   }
   @Get('reviews')
+  @Paginated('marketplace.reviews')
   reviews(@Query() query: Record<string, string>) {
     return this.store.list('reviews', query);
   }
@@ -27,6 +29,7 @@ export class MarketplaceController {
     return this.store.create('marketListings', { ...body, status: 'ACTIVE' });
   }
   @Get('market-listings')
+  @Paginated('marketplace.market-listings')
   listings(@Query() query: Record<string, string>) {
     return this.store.list('marketListings', query);
   }

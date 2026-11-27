@@ -1,3 +1,4 @@
+import { Paginated } from '../../platform/pagination.js';
 import {
   BadRequestException,
   Body,
@@ -63,6 +64,7 @@ export class AdminPortalController {
   }
 
   @Get('users')
+  @Paginated('admin-portal.users')
   @RequirePermissions('USERS_READ')
   users(@Query() query: Record<string, string>) {
     return this.store.list('users', query).map(publicUser);
@@ -121,6 +123,7 @@ export class AdminPortalController {
   }
 
   @Get('partners')
+  @Paginated('admin-portal.partners')
   @RequirePermissions('PARTNERS_READ')
   partners(@Query() query: Record<string, string>) {
     return this.store.list('partners', query);
@@ -160,6 +163,7 @@ export class AdminPortalController {
   }
 
   @Get('approvals')
+  @Paginated('admin-portal.approvals')
   @RequirePermissions('APPROVALS_MANAGE')
   approvals(@Query() query: Record<string, string>) {
     return this.store.list('approvals', query);
@@ -201,6 +205,7 @@ export class AdminPortalController {
   }
 
   @Get('orders')
+  @Paginated('admin-portal.orders')
   @RequirePermissions('ORDERS_READ')
   orders(@Query() query: Record<string, string>) {
     return this.store.list('orders', query);
@@ -236,6 +241,7 @@ export class AdminPortalController {
   }
 
   @Get('subscriptions')
+  @Paginated('admin-portal.subscriptions')
   @RequirePermissions('PLANS_MANAGE')
   plans() {
     return this.store.list('plans');
@@ -391,6 +397,7 @@ export class AdminPortalController {
   }
 
   @Get('support')
+  @Paginated('admin-portal.support')
   @RequirePermissions('SUPPORT_MANAGE')
   tickets(@Query() query: Record<string, string>) {
     return this.store.list('supportTickets', query);
@@ -471,6 +478,7 @@ export class AdminPortalController {
   }
 
   @Get('audit-logs')
+  @Paginated('admin-portal.audit-logs')
   @RequirePermissions('AUDIT_READ')
   auditLogs(@Query() query: Record<string, string>) {
     return this.store.list('auditLogs', query);

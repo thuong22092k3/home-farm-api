@@ -1,3 +1,4 @@
+import { Paginated } from '../../platform/pagination.js';
 import {
   Body,
   Controller,
@@ -39,6 +40,7 @@ export class FarmingDiaryController {
     return (body.entries ?? []).map((entry) => this.create(entry));
   }
   @Get('diaries')
+  @Paginated('farming-diary.diaries')
   list(@Query() query: Record<string, string>) {
     return this.store.list('diaries', query);
   }
@@ -75,6 +77,7 @@ export class FarmingDiaryController {
     });
   }
   @Get('iot/readings')
+  @Paginated('farming-diary.iot-readings')
   readings(@Query() query: Record<string, string>) {
     return this.store.list('iotReadings', query);
   }
