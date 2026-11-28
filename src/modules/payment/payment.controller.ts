@@ -290,7 +290,8 @@ export class PaymentController {
           : 'Lượt thanh toán đã kết thúc';
     return sandboxPage(
       title,
-      '<p class="result">Bạn có thể quay lại ứng dụng để kiểm tra đơn hàng.</p>',
+      `<p class="result">Bạn có thể quay lại ứng dụng để kiểm tra đơn hàng.</p>
+      ${status === 'SUCCEEDED' ? '<a class="button result-action" href="https://home-farm-two.vercel.app/orders" referrerpolicy="no-referrer">Về đơn hàng</a>' : ''}`,
     );
   }
 
