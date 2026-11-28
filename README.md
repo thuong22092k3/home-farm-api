@@ -108,6 +108,21 @@ For phone testing, set `PAYMENT_SANDBOX_ORIGIN` to the reachable API origin
 The demo uses the in-memory store, so the order and payment must be handled
 by the same running instance. Use a local API for reliable testing.
 
+#### Official MoMo test gateway
+
+Keep `PAYMENT_SANDBOX_ENABLED=true`. Add these backend variables:
+
+- `MOMO_SANDBOX_ENABLED=true`
+- `MOMO_PARTNER_CODE`, `MOMO_ACCESS_KEY`, `MOMO_SECRET_KEY` from your MoMo test merchant account
+- `MOMO_API_ORIGIN` set to the public HTTPS origin of the running API
+- `MOMO_RETURN_URL` set to the HTTPS URL of the frontend orders page
+
+For `MOMO`, open the absolute `checkoutUrl` returned by the API. Refresh order
+status after returning. Only a verified MoMo IPN updates the payment status.
+For end-to-end testing use one running local API with a public HTTPS tunnel
+for the IPN. Separate Vercel instances can lose access to the in-memory
+order or payment. Late successful payments require reconciliation.
+
 Production is deployed to Vercel as a Node.js serverless function through `api/index.ts`.
 
 Required GitHub environment secrets for the `production` environment:

@@ -24,6 +24,11 @@ import { Roles } from '../../platform/auth/roles.decorator.js';
 import { CurrentUser } from '../../platform/auth/current-user.decorator.js';
 import type { Entity } from '../../platform/domain.js';
 import { sandboxPage } from './sandbox-page.js';
+import {
+  confirmSharedMomoPayment,
+  createMomoCheckout,
+  verifyMomoNotification,
+} from './momo-sandbox.js';
 
 const sandboxMethods = new Map([
   ['MOMO', 'Ví MoMo'],
@@ -38,7 +43,7 @@ export class PaymentController {
   @Post('payments/intents')
   @UseGuards(PortalAuthGuard, RolesGuard)
   @Roles('CUSTOMER')
-  createIntent(
+  async createIntent(
     @Body() body: Record<string, unknown>,
     @CurrentUser() customer: Entity,
   ) {
@@ -53,6 +58,44 @@ export class PaymentController {
       throw new NotFoundException('Order not found');
     if (order.status !== 'PENDING_PAYMENT')
       throw new BadRequestException('Order is not awaiting payment');
+    if (provider === 'MOMO' && process.env.MOMO_SANDBOX_ENABLED === 'true') {
+      const amount = Number(order.total);
+      if (!Number.isSafeInteger(amount) || amount <= 0)
+        throw new BadRequestException(
+          'MoMo requires a positive integer VND amount',
+        );
+      const payment =
+        this.store.findOne(
+          'payments',
+          (item) =>
+            item.orderId === order.id &&
+            item.mode === 'MOMO_SANDBOX' &&
+            item.status === 'PENDING',
+        ) ??
+        this.store.create('payments', {
+          orderId: order.id,
+          customerId: customer.id,
+          provider,
+          amount,
+          mode: 'MOMO_SANDBOX',
+          status: 'PENDING',
+        });
+      const checkoutUrl =
+        typeof payment.checkoutUrl === 'string'
+          ? payment.checkoutUrl
+          : await createMomoCheckout(payment.id, amount);
+      this.store.update('payments', payment.id, { checkoutUrl });
+      return {
+        id: payment.id,
+        orderId: order.id,
+        provider,
+        amount,
+        status: payment.status,
+        mode: 'MOMO_SANDBOX',
+        checkoutUrl,
+        expiresAt: order.paymentExpiresAt,
+      };
+    }
     const token = randomBytes(32).toString('base64url');
     const payment = this.store.create('payments', {
       orderId: order.id,
@@ -146,7 +189,61 @@ export class PaymentController {
     const order = this.store.get('orders', String(payment.orderId));
     if (order.status !== 'PENDING_PAYMENT')
       throw new BadRequestException('Order is not awaiting payment');
-    this.store.update('payments', payment.id, { status: 'SUCCEEDED' });
+    this.settle(payment, order);
+    return this.result('SUCCEEDED');
+  }
+
+  @Post('payments/momo/ipn')
+  @HttpCode(204)
+  async momoIpn(@Body() body: Record<string, unknown>) {
+    verifyMomoNotification(body);
+    if (
+      typeof body.orderId !== 'string' ||
+      body.requestId !== body.orderId ||
+      typeof body.resultCode !== 'number'
+    )
+      throw new BadRequestException('Invalid MoMo transaction identifiers');
+    let payment = this.store.get('payments', body.orderId);
+    if (payment.mode !== 'MOMO_SANDBOX' || payment.amount !== body.amount)
+      throw new BadRequestException('MoMo notification does not match payment');
+    if (
+      body.resultCode !== 0 ||
+      payment.status === 'SUCCEEDED' ||
+      payment.status === 'REQUIRES_RECONCILIATION'
+    )
+      return;
+    if (
+      !(await confirmSharedMomoPayment(
+        body.orderId,
+        Number(payment.amount),
+        body.transId,
+      ))
+    )
+      throw new BadRequestException(
+        'MoMo sandbox has not confirmed this payment',
+      );
+    payment = this.store.get('payments', body.orderId);
+    if (
+      payment.status === 'SUCCEEDED' ||
+      payment.status === 'REQUIRES_RECONCILIATION'
+    )
+      return;
+    const order = this.store.get('orders', String(payment.orderId));
+    if (payment.status !== 'PENDING' || order.status !== 'PENDING_PAYMENT') {
+      this.store.update('payments', payment.id, {
+        status: 'REQUIRES_RECONCILIATION',
+        providerReference: body.transId,
+      });
+      return;
+    }
+    this.settle(payment, order, body.transId);
+  }
+
+  private settle(payment: Entity, order: Entity, providerReference?: unknown) {
+    this.store.update('payments', payment.id, {
+      status: 'SUCCEEDED',
+      providerReference,
+    });
     this.store.update('orders', order.id, {
       status: 'PAID',
       paymentMethod: payment.provider,
@@ -159,7 +256,6 @@ export class PaymentController {
       'Thanh toán thành công',
       { orderId: order.id },
     );
-    return this.result('SUCCEEDED');
   }
 
   private requireSandbox() {
@@ -206,6 +302,8 @@ export class PaymentController {
   @Post('payments/:id/refund')
   refund(@Param('id') id: string, @Body() body: Record<string, unknown>) {
     const payment = this.store.get('payments', id);
+    if (payment.mode === 'MOMO_SANDBOX')
+      throw new BadRequestException('MoMo gateway refunds are not implemented');
     if (payment.status !== 'SUCCEEDED')
       throw new BadRequestException('Only successful payments can be refunded');
     this.store.update('orders', String(payment.orderId), {
