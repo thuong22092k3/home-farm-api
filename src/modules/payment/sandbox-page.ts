@@ -33,6 +33,7 @@ export function sandboxPage(title: string, content: string) {
   .qr { display: block; width: min(100%, 13rem); height: auto; image-rendering: pixelated; }
   figcaption, .note, .result { color: #486154; font-size: .9375rem; }
   .result { max-width: 44ch; }
+  .result-action { width: fit-content; margin-top: 1.25rem; }
   @media (min-width: 48rem) { .layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); align-items: start; } }
   @keyframes appear { from { opacity: 0; transform: translateY(5px); } }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
