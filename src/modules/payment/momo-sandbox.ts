@@ -1,11 +1,14 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
   BadGatewayException,
+  GatewayTimeoutException,
+  Logger,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 
 const gateway = 'https://test-payment.momo.vn';
+const logger = new Logger('MoMoSandbox');
 
 function config() {
   const {
@@ -69,31 +72,49 @@ export async function createMomoCheckout(id: string, amount: number) {
     'requestId',
     'requestType',
   ]);
+  let response: Response;
+  let result: { resultCode?: number; payUrl?: string };
   try {
-    const response = await fetch(`${gateway}/v2/gateway/api/create`, {
+    response = await fetch(`${gateway}/v2/gateway/api/create`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...payload, signature }),
       signal: AbortSignal.timeout(30_000),
     });
-    const result = (await response.json()) as {
-      resultCode?: number;
-      payUrl?: string;
-    };
-    if (
-      response.ok &&
-      result.resultCode === 0 &&
-      result.payUrl &&
-      new URL(result.payUrl).origin === gateway
-    )
-      return result.payUrl;
-    throw new BadGatewayException(
-      `MoMo sandbox rejected checkout (resultCode: ${result.resultCode ?? 'unknown'})`,
-    );
+    result = await response.json();
   } catch (error) {
-    if (error instanceof BadGatewayException) throw error;
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      logger.warn('MoMo create request timed out');
+      throw new GatewayTimeoutException('MoMo sandbox checkout timed out');
+    }
+    if (error instanceof SyntaxError) {
+      throw new BadGatewayException(
+        `MoMo sandbox returned non-JSON (HTTP ${response!.status})`,
+      );
+    }
+    const cause = error instanceof Error ? error.cause : undefined;
+    const code =
+      cause && typeof cause === 'object' && 'code' in cause
+        ? cause.code
+        : 'unknown';
+    logger.warn(`MoMo create connection or response failed (${code})`);
     throw new BadGatewayException('Could not reach MoMo sandbox');
   }
+  const resultCode =
+    typeof result?.resultCode === 'number' ? result.resultCode : 'unknown';
+  if (!response.ok || resultCode !== 0)
+    throw new BadGatewayException(
+      `MoMo sandbox rejected checkout (HTTP ${response.status}, resultCode: ${resultCode})`,
+    );
+  const checkoutUrl =
+    typeof result.payUrl === 'string'
+      ? URL.canParse(result.payUrl) && new URL(result.payUrl)
+      : false;
+  if (!checkoutUrl || checkoutUrl.origin !== gateway)
+    throw new BadGatewayException(
+      'MoMo sandbox returned an invalid checkout URL',
+    );
+  return checkoutUrl.href;
 }
 
 export async function confirmSharedMomoPayment(
