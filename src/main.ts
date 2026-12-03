@@ -7,6 +7,9 @@ async function bootstrap() {
   });
   app.setGlobalPrefix('api/v1');
   app.enableCors();
-  await app.listen(process.env.PORT ?? 3000);
+  await app.listen(
+    process.env.PORT ?? 3000,
+    process.env.PLATFORM_BIND_HOST ?? '0.0.0.0',
+  );
 }
 await bootstrap();

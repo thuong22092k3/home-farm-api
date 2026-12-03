@@ -187,3 +187,74 @@ Nest is an MIT-licensed open source project. It can grow thanks to the sponsors 
 ## License
 
 Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+
+
+## Local microservices demo
+
+Start the stack from the backend repository:
+
+```sh
+docker compose up -d --build
+docker compose ps
+curl -fsS http://127.0.0.1:3003/api/v1/health/ready
+```
+
+The PostgreSQL container applies `database/migrations/001-platform.sql` when you
+create its volume. If using an existing database without the schema, apply it
+before starting the stack:
+
+```sh
+docker compose exec -T postgres psql -U homefarm -d homefarm -v ON_ERROR_STOP=1 \
+  -f /docker-entrypoint-initdb.d/001-platform.sql
+```
+
+The one-off `seed` container loads the local accounts, plots and plans. It exits
+successfully and does not overwrite existing records. The Compose stack is for
+local demo data. `.env.compose.example` lists its settings. Pass
+`--env-file .env.compose` to Compose if you create a local override file.
+
+Both frontends use the single gateway. Restart the frontend dev servers after
+setting these values:
+
+| Frontend | Local setting |
+| --- | --- |
+| Customer web | `NEXT_PUBLIC_API_URL=http://127.0.0.1:3003` |
+| Farmer/Admin portal | `NEXT_PUBLIC_HOME_FARM_API_URL=http://127.0.0.1:3003/api/v1` |
+
+### Services and events
+
+Each NestJS service has an entry point under `src/apps`, its own container, and
+an internal port 3000. They share a Node.js runtime image for this local stack. Nginx exposes
+only the gateway on port 3003. Core owns web sign-in, plot reservation, orders and
+contracts. Core validates checkout requests before calling Payment. Payment serves checkout pages and MoMo IPN. Farming serves diary and
+IoT routes, including the Farmer Portal aliases. Logistics serves harvest, QA
+and shipment routes. Notification serves notification and interaction routes
+and runs the notification consumer.
+
+Core relays PostgreSQL outbox entries over `homefarm.events`. Payment success
+and fulfillment completion are written with their outbox entries in the source
+transaction, then Core updates the order from the event. Notification stores
+in-app notifications from the same events. Consumers acknowledge after writing,
+with deduplication, three retries and a dead-letter queue per consumer.
+
+```sh
+docker compose logs --tail=30 core farming notification
+docker compose exec rabbitmq rabbitmqctl list_queues name messages_ready messages_unacknowledged
+docker compose exec mongo mongosh --quiet homefarm_farming --eval 'db.diaries.find({}, {id:1,plotId:1,mediaUrls:1}).limit(3).toArray()'
+```
+
+The local stack shares PostgreSQL through the current compatibility layer.
+MongoDB holds an asynchronous projection of the diary, media metadata and IoT
+records; API reads and writes still run through PostgreSQL so that the existing
+farmer/admin dashboards and diary APIs stay consistent. For local testing pass
+sample media URLs. S3 uploads, CloudFront and FCM are staging work. Use
+`MOMO_SANDBOX_ENABLED=false` for the built-in demo. MoMo's test gateway is
+optional and requires separate test credentials and a public HTTPS IPN origin.
+
+RabbitMQ management is at `http://127.0.0.1:15672` with user `homefarm`
+and local password `homefarm-local-rabbit`. PostgreSQL is available on
+`127.0.0.1:5433`, database/user `homefarm`, schema `home_farm`.
+
+AWS staging setup: see [docs/aws-staging.md](docs/aws-staging.md).
+
+Low-cost demo: see [local Kubernetes, ECR and S3/CloudFront](docs/aws-free-demo.md).

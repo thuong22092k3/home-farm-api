@@ -1,5 +1,8 @@
+import { withHarvestProgress } from '../logistics/order-harvest-progress.js';
+import { FarmerScope } from './farmer-scope.js';
 import { Paginated } from '../../platform/pagination.js';
 import {
+  BadRequestException,
   Body,
   Controller,
   ForbiddenException,
@@ -20,8 +23,10 @@ import { PlatformStore } from '../../platform/platform-store.service.js';
 @Controller('farmer')
 @UseGuards(PortalAuthGuard, RolesGuard)
 @Roles('FARMER')
-export class FarmerPortalController {
-  constructor(private readonly store: PlatformStore) {}
+export class FarmerPortalController extends FarmerScope {
+  constructor(store: PlatformStore) {
+    super(store);
+  }
 
   @Get('dashboard')
   dashboard(@CurrentUser() farmer: Entity) {
@@ -83,12 +88,20 @@ export class FarmerPortalController {
       .filter((item) => plotIds.has(String(item.plotId)));
   }
 
+  @Get('orders/new')
+  @Paginated('farmer-portal.new-orders')
+  newOrders(@CurrentUser() farmer: Entity, @Query() query: Record<string, string>) {
+    return this.orders(farmer, query).filter(
+      (order) => this.isReadyForConfirmation(order),
+    );
+  }
+
   @Get('orders/:id')
   order(@Param('id') id: string, @CurrentUser() farmer: Entity) {
     const order = this.store.get('orders', id);
     this.assertOwnsPlot(farmer.id, String(order.plotId));
     return {
-      ...order,
+      ...withHarvestProgress(this.store, order),
       plot: this.store.get('plots', String(order.plotId)),
       payment: this.store.findOne('payments', (item) => item.orderId === id),
       contract: this.store.findOne('contracts', (item) => item.orderId === id),
@@ -99,13 +112,7 @@ export class FarmerPortalController {
   confirmOrder(@Param('id') id: string, @CurrentUser() farmer: Entity) {
     const order = this.store.get('orders', id);
     this.assertOwnsPlot(farmer.id, String(order.plotId));
-    if (
-      order.status !== 'PAID' &&
-      !(
-        order.status === 'AWAITING_FARMER_CONFIRMATION' &&
-        order.paymentMethod === 'COD'
-      )
-    )
+    if (!this.isReadyForConfirmation(order))
       throw new ForbiddenException('Order is not ready for confirmation');
     this.store.update('plots', String(order.plotId), {
       status: 'ADOPTED',
@@ -124,6 +131,14 @@ export class FarmerPortalController {
     return updated;
   }
 
+  private isReadyForConfirmation(order: Entity) {
+    return (
+      order.status === 'PAID' ||
+      (order.status === 'AWAITING_FARMER_CONFIRMATION' &&
+        order.paymentMethod === 'COD')
+    );
+  }
+
   @Get('plots')
   @Paginated('farmer-portal.plots')
   plots(@CurrentUser() farmer: Entity, @Query() query: Record<string, string>) {
@@ -131,6 +146,55 @@ export class FarmerPortalController {
     return this.store
       .list('plots', query)
       .filter((item) => farmIds.has(String(item.farmId)));
+  }
+
+  @Get('farms')
+  farms(@CurrentUser() farmer: Entity) {
+    return this.farmerFarms(farmer.id);
+  }
+
+  @Get('plots/:id')
+  plot(@Param('id') id: string, @CurrentUser() farmer: Entity) {
+    this.assertOwnsPlot(farmer.id, id);
+    const plot = this.store.get('plots', id);
+    const latest = (collection: 'diaries' | 'iotReadings', field: string) =>
+      this.store.list(collection, { plotId: id })
+        .sort((a, b) => String(b[field] ?? b.createdAt).localeCompare(String(a[field] ?? a.createdAt)))[0];
+    return {
+      ...plot,
+      farm: this.store.get('farms', String(plot.farmId)),
+      latestDiary: latest('diaries', 'occurredAt'),
+      latestReading: latest('iotReadings', 'measuredAt'),
+    };
+  }
+
+  private plotFields(body: Record<string, unknown>) {
+    const fields: Record<string, unknown> = {};
+    for (const key of ['farmId', 'cropType', 'season', 'expectedHarvestAt', 'kind']) {
+      if (!(key in body)) continue;
+      const value = body[key];
+      if (typeof value !== 'string' || !value.trim() || value.length > 180)
+        throw new BadRequestException('Thông tin cây hoặc lô không hợp lệ.');
+      fields[key] = value.trim();
+    }
+    if (fields.kind && !['TREE', 'LOT'].includes(String(fields.kind)))
+      throw new BadRequestException('Loại hồ sơ không hợp lệ.');
+    if (fields.expectedHarvestAt && !Number.isFinite(Date.parse(String(fields.expectedHarvestAt))))
+      throw new BadRequestException('Ngày thu hoạch không hợp lệ.');
+    if ('price' in body) {
+      if (typeof body.price !== 'number' || !Number.isFinite(body.price) || body.price <= 0)
+        throw new BadRequestException('Giá phải lớn hơn 0.');
+      fields.price = body.price;
+    }
+    if ('imageUrls' in body) {
+      if (!Array.isArray(body.imageUrls) || body.imageUrls.length > 10 ||
+          body.imageUrls.some((url: unknown) => typeof url !== 'string' || url.length > 2048 ||
+            !/^(https?:\/\/|\/images\/)/i.test(url)))
+        throw new BadRequestException('Chọn tối đa 10 ảnh hợp lệ.');
+      fields.imageUrls = [...new Set(body.imageUrls)];
+      fields.imageUrl = body.imageUrls[0] ?? null;
+    }
+    return fields;
   }
 
   @Post('plots')
@@ -141,7 +205,7 @@ export class FarmerPortalController {
     this.store.requireFields(body, ['farmId', 'cropType', 'season', 'price']);
     this.assertOwnsFarm(farmer.id, String(body.farmId));
     const plot = this.store.create('plots', {
-      ...body,
+      ...this.plotFields(body),
       status: 'PENDING_APPROVAL',
     });
     const approval = this.store.create('approvals', {
@@ -160,95 +224,9 @@ export class FarmerPortalController {
     @CurrentUser() farmer: Entity,
   ) {
     this.assertOwnsPlot(farmer.id, id);
-    return this.store.update('plots', id, body);
-  }
-
-  @Get('journal')
-  @Paginated('farmer-portal.journal')
-  journal(
-    @CurrentUser() farmer: Entity,
-    @Query() query: Record<string, string>,
-  ) {
-    return this.store.list('diaries', { ...query, farmerId: farmer.id });
-  }
-
-  @Post('journal')
-  createJournal(
-    @Body() body: Record<string, unknown>,
-    @CurrentUser() farmer: Entity,
-  ) {
-    this.store.requireFields(body, ['plotId', 'activityType']);
-    this.assertOwnsPlot(farmer.id, String(body.plotId));
-    const diary = this.store.create('diaries', {
-      ...body,
-      farmerId: farmer.id,
-      mediaUrls: body.mediaUrls ?? [],
-      syncStatus: 'SYNCED',
-      aiAnalysisStatus: 'PENDING',
-      occurredAt: body.occurredAt ?? new Date().toISOString(),
-    });
-    const plot = this.store.get('plots', String(body.plotId));
-    if (typeof plot.customerId === 'string')
-      this.store.notify(
-        plot.customerId,
-        'DIARY_UPDATED',
-        'Nhật ký cây trồng có cập nhật mới',
-        { diaryId: diary.id, plotId: plot.id },
-      );
-    return diary;
-  }
-
-  @Post('journal/sync')
-  syncJournal(
-    @Body() body: { entries?: Record<string, unknown>[] },
-    @CurrentUser() farmer: Entity,
-  ) {
-    return (body.entries ?? []).map((entry) =>
-      this.createJournal(entry, farmer),
-    );
-  }
-
-  @Get('iot')
-  iot(@CurrentUser() farmer: Entity, @Query() query: Record<string, string>) {
-    const plotIds = new Set(this.farmerPlots(farmer.id).map((item) => item.id));
-    const readings = this.store
-      .list('iotReadings', query)
-      .filter((item) => plotIds.has(String(item.plotId)));
-    return {
-      readings,
-      alerts: readings.filter(
-        (item) =>
-          Number(item.soilMoisture) < 35 || Number(item.temperature) > 35,
-      ),
-    };
-  }
-
-  @Get('ai')
-  @Paginated('farmer-portal.ai')
-  ai(@CurrentUser() farmer: Entity) {
-    const plotIds = new Set(this.farmerPlots(farmer.id).map((item) => item.id));
-    return this.store
-      .list('diaries')
-      .filter(
-        (item) =>
-          plotIds.has(String(item.plotId)) &&
-          item.aiAnalysisStatus === 'COMPLETED',
-      );
-  }
-
-  @Post('ai/:diaryId/confirm')
-  confirmAi(
-    @Param('diaryId') diaryId: string,
-    @Body() body: Record<string, unknown>,
-    @CurrentUser() farmer: Entity,
-  ) {
-    const diary = this.store.get('diaries', diaryId);
-    this.assertOwnsPlot(farmer.id, String(diary.plotId));
-    return this.store.update('diaries', diaryId, {
-      farmerValidation: body.decision,
-      farmerNote: body.note,
-      validatedAt: new Date().toISOString(),
-    });
+    const fields = this.plotFields(body);
+    delete fields.farmId;
+    return this.store.update('plots', id, fields);
   }
 
   @Get('livestreams')
@@ -292,45 +270,6 @@ export class FarmerPortalController {
     if (livestream.farmerId !== farmer.id)
       throw new ForbiddenException('Livestream does not belong to this farmer');
     return this.store.update('liveStreams', id, body);
-  }
-
-  @Get('harvests')
-  @Paginated('farmer-portal.harvests')
-  harvests(@CurrentUser() farmer: Entity) {
-    return {
-      harvests: this.store.list('harvests', { farmerId: farmer.id }),
-      qualityChecks: this.store.list('qualityChecks').filter((check) => {
-        const harvest = this.store.findOne(
-          'harvests',
-          (item) => item.id === check.harvestId,
-        );
-        return harvest?.farmerId === farmer.id;
-      }),
-      upcomingPlots: this.farmerPlots(farmer.id).filter(
-        (item) => item.expectedHarvestAt,
-      ),
-    };
-  }
-
-  @Post('harvests')
-  createHarvest(
-    @Body() body: Record<string, unknown>,
-    @CurrentUser() farmer: Entity,
-  ) {
-    this.store.requireFields(body, ['orderId', 'actualYieldKg']);
-    const order = this.store.get('orders', String(body.orderId));
-    this.assertOwnsPlot(farmer.id, String(order.plotId));
-    const harvest = this.store.create('harvests', {
-      ...body,
-      farmerId: farmer.id,
-      status: 'AWAITING_QA',
-      harvestedAt: body.harvestedAt ?? new Date().toISOString(),
-    });
-    this.store.update('orders', order.id, {
-      status: 'HARVESTED',
-      harvestId: harvest.id,
-    });
-    return harvest;
   }
 
   @Get('wallet')
@@ -380,28 +319,6 @@ export class FarmerPortalController {
         .length,
       plots,
     };
-  }
-
-  private farmerFarms(farmerId: string) {
-    return this.store.list('farms', { farmerId });
-  }
-
-  private farmerPlots(farmerId: string) {
-    const farmIds = new Set(this.farmerFarms(farmerId).map((item) => item.id));
-    return this.store
-      .list('plots')
-      .filter((item) => farmIds.has(String(item.farmId)));
-  }
-
-  private assertOwnsFarm(farmerId: string, farmId: string) {
-    const farm = this.store.get('farms', farmId);
-    if (farm.farmerId !== farmerId)
-      throw new ForbiddenException('Farm does not belong to this farmer');
-  }
-
-  private assertOwnsPlot(farmerId: string, plotId: string) {
-    const plot = this.store.get('plots', plotId);
-    this.assertOwnsFarm(farmerId, String(plot.farmId));
   }
 
   private buildTasks(farmerId: string, orders: Entity[], plots: Entity[]) {

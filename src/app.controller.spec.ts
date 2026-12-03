@@ -1,5 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { AppController } from './app.controller.js';
+import { PlatformPostgres } from './platform/platform-postgres.service.js';
 import { AppService } from './app.service.js';
 
 describe('AppController', () => {
@@ -8,7 +9,10 @@ describe('AppController', () => {
   beforeEach(async () => {
     const app: TestingModule = await Test.createTestingModule({
       controllers: [AppController],
-      providers: [AppService],
+      providers: [
+        AppService,
+        { provide: PlatformPostgres, useValue: { enabled: false } },
+      ],
     }).compile();
 
     appController = app.get<AppController>(AppController);

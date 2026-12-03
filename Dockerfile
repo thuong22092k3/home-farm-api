@@ -20,3 +20,15 @@ COPY --from=build /app/dist ./dist
 USER bun
 EXPOSE 3000
 CMD ["bun", "run", "start:prod"]
+
+FROM node:24-bookworm-slim AS microservices
+WORKDIR /app
+ENV NODE_ENV=production
+
+COPY --from=production /app/package.json ./package.json
+COPY --from=production /app/node_modules ./node_modules
+COPY --from=production /app/dist ./dist
+
+USER node
+EXPOSE 3000
+CMD ["node", "dist/apps/core-api.js"]
