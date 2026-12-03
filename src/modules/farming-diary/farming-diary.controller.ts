@@ -22,8 +22,10 @@ export class FarmingDiaryController {
     return saveDiary(this.store, body);
   }
   @Post('diaries/sync')
-  sync(@Body() body: { entries?: Record<string, unknown>[] }) {
-    return (body.entries ?? []).map((entry) => this.create(entry));
+  async sync(@Body() body: { entries?: Record<string, unknown>[] }) {
+    const records = [];
+    for (const entry of body.entries ?? []) records.push(await this.create(entry));
+    return records;
   }
   @Get('diaries')
   @Paginated('farming-diary.diaries')

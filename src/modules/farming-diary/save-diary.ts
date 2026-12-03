@@ -1,7 +1,8 @@
 import type { PlatformStore } from '../../platform/platform-store.service.js';
+import { countDiaryFruit } from './count-diary-fruit.js';
 import { emit } from '../../platform/events/domain-events.js';
 
-export function saveDiary(store: PlatformStore, body: Record<string, unknown>) {
+export async function saveDiary(store: PlatformStore, body: Record<string, unknown>) {
   const plot = store.get('plots', String(body.plotId));
   const syncId = body.syncId ?? body.clientEntryId;
   if (typeof syncId === 'string' && syncId.trim()) {
@@ -18,6 +19,8 @@ export function saveDiary(store: PlatformStore, body: Record<string, unknown>) {
     id: _id,
     createdAt: _createdAt,
     updatedAt: _updatedAt,
+    fruitCount: _fruitCount,
+    fruitCountImageUrl: _fruitCountImageUrl,
     ...fields
   } = body;
   const diary = store.create('diaries', {
@@ -43,5 +46,11 @@ export function saveDiary(store: PlatformStore, body: Record<string, unknown>) {
       },
     );
   }
-  return diary;
+  const analysis = await countDiaryFruit(diary.mediaUrls, plot.cropType);
+  if (!analysis) return diary;
+  const record = store.update('diaries', diary.id, analysis);
+  if (process.env.HOMEFARM_SPLIT_MODE === 'true') {
+    emit(store, 'farming.recorded.v1', record.id, { collection: 'diaries', record });
+  }
+  return record;
 }

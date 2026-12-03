@@ -219,6 +219,19 @@ export class PlatformStore {
     );
   }
 
+  async seedCatalog() {
+    const collections = ['farms', 'plots', 'plans', 'partners'] as const;
+    const records = new Map<Collection, Entity[]>(
+      collections.map((collection) => [
+        collection,
+        this.data.get(collection) ?? [],
+      ]),
+    );
+    await this.postgres.transaction((client) =>
+      this.postgres.save(client, records, new Map(), true),
+    );
+  }
+
   findUser(id: string) {
     return this.postgres.enabled
       ? this.postgres.user(id)

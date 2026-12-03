@@ -258,3 +258,20 @@ and local password `homefarm-local-rabbit`. PostgreSQL is available on
 AWS staging setup: see [docs/aws-staging.md](docs/aws-staging.md).
 
 Low-cost demo: see [local Kubernetes, ECR and S3/CloudFront](docs/aws-free-demo.md).
+
+### Đếm quả trong ảnh nhật ký
+
+Backend có thể chạy bản ONNX của CITDET YOLO11m trên CPU. Cài
+`python3 -m pip install onnxruntime pillow numpy` trong môi trường Python của
+backend, giải nén riêng `best.onnx` từ gói model, rồi cấu hình:
+
+- `FRUIT_COUNT_MODEL_PATH` — đường dẫn tuyệt đối tới `best.onnx`.
+- `FRUIT_COUNT_MEDIA_ORIGIN` — origin của URL ảnh do Farmer Portal tạo,
+  ví dụ `http://localhost:3001` khi backend chạy trực tiếp cùng máy.
+- `FRUIT_COUNT_PYTHON` — đường dẫn tới Python đã cài thư viện, mặc định `python3`.
+
+Với Docker, dùng target `microservices-fruit-count` thay cho `microservices`,
+mount model vào container và chọn origin mà container truy cập được.
+Ảnh hợp lệ đầu tiên từ Farmer Portal trong nhật ký cây có múi mới sẽ được
+phân tích. Kết quả là số quả thuộc lớp `on_tree` trong ảnh. Nhật ký vẫn lưu
+nếu phân tích lỗi hoặc ảnh không thuộc phạm vi hỗ trợ.

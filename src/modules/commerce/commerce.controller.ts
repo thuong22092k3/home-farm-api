@@ -18,10 +18,48 @@ import { RolesGuard } from '../../platform/auth/roles.guard.js';
 import { Roles } from '../../platform/auth/roles.decorator.js';
 import { CurrentUser } from '../../platform/auth/current-user.decorator.js';
 import type { Entity } from '../../platform/domain.js';
+import { provinces, wardsByProvince } from './administrative-units.js';
+
+// Former province names under Resolution 202/2025/QH15.
+const formerProvinces: Record<string, string[]> = {
+  'tuyen quang': ['ha giang'],
+  'lao cai': ['yen bai'],
+  'thai nguyen': ['bac kan'],
+  'phu tho': ['vinh phuc', 'hoa binh'],
+  'bac ninh': ['bac giang'],
+  'hung yen': ['thai binh'],
+  'hai phong': ['hai duong'],
+  'ninh binh': ['ha nam', 'nam dinh'],
+  'quang tri': ['quang binh'],
+  'da nang': ['quang nam'],
+  'quang ngai': ['kon tum'],
+  'gia lai': ['binh dinh'],
+  'khanh hoa': ['ninh thuan'],
+  'lam dong': ['binh thuan', 'dak nong'],
+  'dak lak': ['phu yen'],
+  'ho chi minh': ['binh duong', 'ba ria vung tau'],
+  'dong nai': ['binh phuoc'],
+  'tay ninh': ['long an'],
+  'can tho': ['hau giang', 'soc trang'],
+  'vinh long': ['ben tre', 'tra vinh'],
+  'dong thap': ['tien giang'],
+  'ca mau': ['bac lieu'],
+  'an giang': ['kien giang'],
+};
 
 @Controller()
 export class CommerceController {
   constructor(private readonly store: PlatformStore) {}
+
+  @Get('administrative-units/provinces')
+  provinces() {
+    return provinces;
+  }
+
+  @Get('administrative-units/provinces/:code/wards')
+  wards(@Param('code') code: string) {
+    return /^\d{2}$/.test(code) ? (wardsByProvince[code] ?? []) : [];
+  }
 
   @Get('farms')
   @Paginated('commerce.farms')
@@ -38,38 +76,176 @@ export class CommerceController {
   @Get('plots')
   @Paginated('commerce.plots')
   plots(@Query() query: Record<string, string>) {
-    const { q, cropCategory, growingRegion, priceBelow, ...filters } = query;
+    const {
+      q,
+      farmId,
+      farmName,
+      address,
+      province,
+      district,
+      ward,
+      hamlet,
+      cropCategory,
+      growingRegion,
+      priceBelow,
+      ...filters
+    } = query;
     const plots = this.store.list('plots', filters);
     const normalize = (value: unknown) =>
-      String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '')
-        .toLowerCase().replace(/đ/g, 'd');
-    const terms = typeof q === 'string' ? normalize(q).trim().split(/\s+/).filter(Boolean) : [];
-    if (!terms.length && !cropCategory && !growingRegion && !priceBelow) return plots;
+      String(value ?? '')
+        .normalize('NFD')
+        .replace(/\p{M}/gu, '')
+        .toLowerCase()
+        .replace(/đ/g, 'd');
+    const tokenize = (value: unknown) =>
+      typeof value === 'string'
+        ? normalize(value).trim().split(/\s+/).filter(Boolean)
+        : [];
+    const terms = tokenize(q);
+    const farmTerms = tokenize(farmName);
+    const addressTerms = tokenize(address);
+    const addressLevels = {
+      province: normalize(province).replace(/^(?:tinh|thanh pho) /, ''),
+      district,
+      ward: normalize(ward).replace(/^(?:xa|phuong|dac khu) /, ''),
+      hamlet,
+    };
+    const levelTerms = Object.entries(addressLevels)
+      .map(([key, value]) => ({
+        key,
+        terms: tokenize(value),
+      }))
+      .filter(({ terms }) => terms.length);
+    const matchingPlots = farmId
+      ? plots.filter((plot) => plot.farmId === farmId)
+      : plots;
+    if (
+      !terms.length &&
+      !farmTerms.length &&
+      !addressTerms.length &&
+      !levelTerms.length &&
+      !cropCategory &&
+      !growingRegion &&
+      !priceBelow
+    )
+      return matchingPlots;
     const maxPrice = Number(priceBelow);
-    const westernRegions = ['mien tay', 'long an', 'tien giang', 'ben tre', 'tra vinh',
-      'vinh long', 'dong thap', 'an giang', 'kien giang', 'can tho', 'hau giang',
-      'soc trang', 'bac lieu', 'ca mau'];
-    const vegetables = ['ca chua', 'rau', 'cai', 'ca rot', 'khoai', 'dua leo', 'dua chuot', 'bi', 'muop', 'hanh', 'toi'];
-    const fruits = ['xoai', 'buoi', 'dua xiem', 'dua hau', 'dua lua', 'chom chom', 'vai', 'nhan',
-      'man', 'bo', 'mang cut', 'dau tay', 'cam', 'quyt', 'oi', 'chuoi', 'mit', 'sau rieng', 'thanh long'];
+    const westernRegions = [
+      'mien tay',
+      'long an',
+      'tien giang',
+      'ben tre',
+      'tra vinh',
+      'vinh long',
+      'dong thap',
+      'an giang',
+      'kien giang',
+      'can tho',
+      'hau giang',
+      'soc trang',
+      'bac lieu',
+      'ca mau',
+    ];
+    const vegetables = [
+      'ca chua',
+      'rau',
+      'cai',
+      'ca rot',
+      'khoai',
+      'dua leo',
+      'dua chuot',
+      'bi',
+      'muop',
+      'hanh',
+      'toi',
+    ];
+    const fruits = [
+      'xoai',
+      'buoi',
+      'dua xiem',
+      'dua hau',
+      'dua lua',
+      'chom chom',
+      'vai',
+      'nhan',
+      'man',
+      'bo',
+      'mang cut',
+      'dau tay',
+      'cam',
+      'quyt',
+      'oi',
+      'chuoi',
+      'mit',
+      'sau rieng',
+      'thanh long',
+    ];
     const containsTerm = (value: string, term: string) =>
       ` ${value.replace(/[^a-z0-9]+/g, ' ')} `.includes(` ${term} `);
-    const farms = new Map(this.store.list('farms').map((farm) => [farm.id, farm]));
-    return plots.filter((plot) => {
+    const farms = new Map(
+      this.store.list('farms').map((farm) => [farm.id, farm]),
+    );
+    return matchingPlots.filter((plot) => {
       const farm = farms.get(String(plot.farmId));
-      const searchable = normalize([plot.cropType, plot.name, farm?.name, farm?.region, farm?.address].join(' '));
+      const name = normalize(farm?.name);
+      const location = normalize(
+        [
+          farm?.region,
+          farm?.address,
+          ...Object.keys(addressLevels).map((key) => farm?.[key]),
+        ].join(' '),
+      );
+      if (!farmTerms.every((term) => name.includes(term))) return false;
+      if (!addressTerms.every((term) => location.includes(term))) return false;
+      const matchesLevels = levelTerms.every(({ key, terms: requested }) => {
+        const recorded =
+          farm?.[key] || (key === 'province' ? farm?.region : undefined);
+        const value = normalize(recorded || farm?.address);
+        if (key === 'province') {
+          const name = requested.join(' ');
+          return [name, ...(formerProvinces[name] ?? [])].some((alias) =>
+            containsTerm(value, alias),
+          );
+        }
+        return requested.every((term) => value.includes(term));
+      });
+      if (!matchesLevels) return false;
+      const searchable = normalize(
+        [plot.cropType, plot.name, name, location].join(' '),
+      );
       if (!terms.every((term) => searchable.includes(term))) return false;
       const region = normalize(farm?.region);
-      if (growingRegion === 'MEKONG' && !westernRegions.some((place) => containsTerm(region, place))) return false;
-      if (priceBelow && (!Number.isFinite(maxPrice) || maxPrice <= 0 || !(Number(plot.price) < maxPrice))) return false;
+      if (
+        growingRegion === 'MEKONG' &&
+        !westernRegions.some((place) => containsTerm(region, place))
+      )
+        return false;
+      if (
+        priceBelow &&
+        (!Number.isFinite(maxPrice) ||
+          maxPrice <= 0 ||
+          !(Number(plot.price) < maxPrice))
+      )
+        return false;
       if (!cropCategory) return true;
 
       const declaredCategory = normalize(plot.category);
-      if (['fruit', 'vegetable', 'trai cay', 'rau cu'].includes(declaredCategory))
-        return cropCategory === (['fruit', 'trai cay'].includes(declaredCategory) ? 'FRUIT' : 'VEGETABLE');
+      if (
+        ['fruit', 'vegetable', 'trai cay', 'rau cu'].includes(declaredCategory)
+      )
+        return (
+          cropCategory ===
+          (['fruit', 'trai cay'].includes(declaredCategory)
+            ? 'FRUIT'
+            : 'VEGETABLE')
+        );
       const crop = normalize(plot.cropType ?? plot.name);
-      if (vegetables.some((name) => containsTerm(crop, name))) return cropCategory === 'VEGETABLE';
-      return cropCategory === 'FRUIT' && fruits.some((name) => containsTerm(crop, name));
+      if (vegetables.some((name) => containsTerm(crop, name)))
+        return cropCategory === 'VEGETABLE';
+      return (
+        cropCategory === 'FRUIT' &&
+        fruits.some((name) => containsTerm(crop, name))
+      );
     });
   }
   @Get('plots/:id')

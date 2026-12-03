@@ -47,13 +47,13 @@ export class FarmerFarmingController extends FarmerScope {
   }
 
   @Post('journal/sync')
-  syncJournal(
+  async syncJournal(
     @Body() body: { entries?: Record<string, unknown>[] },
     @CurrentUser() farmer: Entity,
   ) {
-    return (body.entries ?? []).map((entry) =>
-      this.createJournal(entry, farmer),
-    );
+    const records = [];
+    for (const entry of body.entries ?? []) records.push(await this.createJournal(entry, farmer));
+    return records;
   }
 
   @Get('iot')
