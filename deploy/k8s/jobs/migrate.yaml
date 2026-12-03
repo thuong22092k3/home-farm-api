@@ -1,0 +1,40 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: homefarm-migrate-001
+  namespace: home-farm
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 120
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: migrate
+          image: postgres:16
+          command: ["/bin/sh", "-ec"]
+          args:
+            - exec psql "$PLATFORM_POSTGRES_URL" -v ON_ERROR_STOP=1 -f /migration/001-platform.sql
+          env:
+            - name: PLATFORM_POSTGRES_URL
+              valueFrom:
+                secretKeyRef:
+                  name: homefarm-staging
+                  key: PLATFORM_POSTGRES_URL
+            - name: PGCONNECT_TIMEOUT
+              value: "8"
+          volumeMounts:
+            - name: migration
+              mountPath: /migration
+              readOnly: true
+            - name: rds-ca
+              mountPath: /etc/homefarm/rds
+              readOnly: true
+      volumes:
+        - name: migration
+          configMap:
+            name: homefarm-migration-001
+        - name: rds-ca
+          configMap:
+            name: homefarm-rds-ca

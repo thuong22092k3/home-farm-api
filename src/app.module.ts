@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { createObserveModule } from '@nestjs/observe';
+import { CheckoutGatewayController } from './apps/checkout-gateway.controller.js';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { PaymentModule } from './modules/payment/payment.module.js';
@@ -26,10 +27,14 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
       appSecret: 'YOUR_APP_SECRET',
       serviceId: 'home-farm-api',
     }),
-    PaymentModule,
-    FarmingDiaryModule,
-    LogisticsModule,
-    NotificationModule,
+    ...(process.env.HOMEFARM_SPLIT_MODE === 'true'
+      ? []
+      : [
+          PaymentModule,
+          FarmingDiaryModule,
+          LogisticsModule,
+          NotificationModule,
+        ]),
     AuthModule,
     CommerceModule,
     LivestreamModule,
@@ -37,7 +42,12 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     AdminModule,
     FarmerModule,
   ],
-  controllers: [AppController],
+  controllers: [
+    AppController,
+    ...(process.env.HOMEFARM_SPLIT_MODE === 'true'
+      ? [CheckoutGatewayController]
+      : []),
+  ],
   providers: [AppService],
 })
 export class AppModule {}

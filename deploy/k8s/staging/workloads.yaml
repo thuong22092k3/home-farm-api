@@ -1,0 +1,387 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: core
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: core
+  template:
+    metadata:
+      labels:
+        app: core
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: core
+          image: homefarm-backend:staging-placeholder
+          command: ["node", "dist/apps/core-api.js"]
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: HOMEFARM_SPLIT_MODE
+              value: "true"
+            - name: HOMEFARM_PAYMENT_URL
+              value: "http://payment:3000"
+            - name: PLATFORM_POSTGRES_URL
+              valueFrom:
+                secretKeyRef:
+                  name: homefarm-staging
+                  key: PLATFORM_POSTGRES_URL
+            - name: RABBITMQ_URL
+              valueFrom:
+                secretKeyRef:
+                  name: homefarm-staging
+                  key: RABBITMQ_URL
+          volumeMounts:
+            - name: rds-ca
+              mountPath: /etc/homefarm/rds
+              readOnly: true
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "192Mi"
+            limits:
+              memory: "512Mi"
+          startupProbe:
+            httpGet:
+              path: /api/v1/health/live
+              port: http
+            periodSeconds: 3
+            failureThreshold: 20
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health/live
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health/ready
+              port: http
+            timeoutSeconds: 4
+      volumes:
+        - name: rds-ca
+          configMap:
+            name: homefarm-rds-ca
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: core
+spec:
+  selector:
+    app: core
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: payment
+  template:
+    metadata:
+      labels:
+        app: payment
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: payment
+          image: homefarm-backend:staging-placeholder
+          command: ["node", "dist/apps/payment.js"]
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: HOMEFARM_SPLIT_MODE
+              value: "true"
+            - name: PAYMENT_SANDBOX_ENABLED
+              value: "true"
+            - name: MOMO_SANDBOX_ENABLED
+              value: "false"
+            - name: PAYMENT_SANDBOX_ORIGIN
+              value: "http://127.0.0.1:3010"
+            - name: PLATFORM_POSTGRES_URL
+              valueFrom:
+                secretKeyRef:
+                  name: homefarm-staging
+                  key: PLATFORM_POSTGRES_URL
+          volumeMounts:
+            - name: rds-ca
+              mountPath: /etc/homefarm/rds
+              readOnly: true
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "192Mi"
+            limits:
+              memory: "512Mi"
+          startupProbe:
+            httpGet:
+              path: /api/v1/health/live
+              port: http
+            periodSeconds: 3
+            failureThreshold: 20
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health/live
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health/ready
+              port: http
+            timeoutSeconds: 4
+      volumes:
+        - name: rds-ca
+          configMap:
+            name: homefarm-rds-ca
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment
+spec:
+  selector:
+    app: payment
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: farming
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: farming
+  template:
+    metadata:
+      labels:
+        app: farming
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: farming
+          image: homefarm-backend:staging-placeholder
+          command: ["node", "dist/apps/farming.js"]
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: HOMEFARM_SPLIT_MODE
+              value: "true"
+            - name: PLATFORM_POSTGRES_URL
+              valueFrom:
+                secretKeyRef:
+                  name: homefarm-staging
+                  key: PLATFORM_POSTGRES_URL
+            - name: RABBITMQ_URL
+              valueFrom:
+                secretKeyRef:
+                  name: homefarm-staging
+                  key: RABBITMQ_URL
+            - name: FARMING_MONGO_URL
+              valueFrom:
+                secretKeyRef:
+                  name: homefarm-staging
+                  key: FARMING_MONGO_URL
+          volumeMounts:
+            - name: rds-ca
+              mountPath: /etc/homefarm/rds
+              readOnly: true
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "192Mi"
+            limits:
+              memory: "512Mi"
+          startupProbe:
+            httpGet:
+              path: /api/v1/health/live
+              port: http
+            periodSeconds: 3
+            failureThreshold: 20
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health/live
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health/ready
+              port: http
+            timeoutSeconds: 4
+      volumes:
+        - name: rds-ca
+          configMap:
+            name: homefarm-rds-ca
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: farming
+spec:
+  selector:
+    app: farming
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: logistics
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: logistics
+  template:
+    metadata:
+      labels:
+        app: logistics
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: logistics
+          image: homefarm-backend:staging-placeholder
+          command: ["node", "dist/apps/logistics.js"]
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: HOMEFARM_SPLIT_MODE
+              value: "true"
+            - name: PLATFORM_POSTGRES_URL
+              valueFrom:
+                secretKeyRef:
+                  name: homefarm-staging
+                  key: PLATFORM_POSTGRES_URL
+          volumeMounts:
+            - name: rds-ca
+              mountPath: /etc/homefarm/rds
+              readOnly: true
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "192Mi"
+            limits:
+              memory: "512Mi"
+          startupProbe:
+            httpGet:
+              path: /api/v1/health/live
+              port: http
+            periodSeconds: 3
+            failureThreshold: 20
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health/live
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health/ready
+              port: http
+            timeoutSeconds: 4
+      volumes:
+        - name: rds-ca
+          configMap:
+            name: homefarm-rds-ca
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: logistics
+spec:
+  selector:
+    app: logistics
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: notification
+  template:
+    metadata:
+      labels:
+        app: notification
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: notification
+          image: homefarm-backend:staging-placeholder
+          command: ["node", "dist/apps/notification.js"]
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: HOMEFARM_SPLIT_MODE
+              value: "true"
+            - name: PLATFORM_POSTGRES_URL
+              valueFrom:
+                secretKeyRef:
+                  name: homefarm-staging
+                  key: PLATFORM_POSTGRES_URL
+            - name: RABBITMQ_URL
+              valueFrom:
+                secretKeyRef:
+                  name: homefarm-staging
+                  key: RABBITMQ_URL
+          volumeMounts:
+            - name: rds-ca
+              mountPath: /etc/homefarm/rds
+              readOnly: true
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "192Mi"
+            limits:
+              memory: "512Mi"
+          startupProbe:
+            httpGet:
+              path: /api/v1/health/live
+              port: http
+            periodSeconds: 3
+            failureThreshold: 20
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health/live
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health/ready
+              port: http
+            timeoutSeconds: 4
+      volumes:
+        - name: rds-ca
+          configMap:
+            name: homefarm-rds-ca
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notification
+spec:
+  selector:
+    app: notification
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http

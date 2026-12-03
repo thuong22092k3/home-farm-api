@@ -1,0 +1,16 @@
+.env*
+.git
+node_modules
+dist
+coverage
+output
+docs
+deploy
+database
+scripts
+test
+.agents
+.claude
+.cursor
+.devin
+*.docx

@@ -15,7 +15,7 @@ type PortalRequest = {
 export class PortalAuthGuard implements CanActivate {
   constructor(private readonly store: PlatformStore) {}
 
-  canActivate(context: ExecutionContext) {
+  async canActivate(context: ExecutionContext) {
     const request = context.switchToHttp().getRequest<PortalRequest>();
     const authorization = request.headers.authorization;
     const bearer = Array.isArray(authorization)
@@ -30,7 +30,7 @@ export class PortalAuthGuard implements CanActivate {
       (Array.isArray(headerUserId) ? headerUserId[0] : headerUserId);
 
     if (!userId) throw new UnauthorizedException('Authentication required');
-    const user = this.store.findOne('users', (item) => item.id === userId);
+    const user = await this.store.findUser(userId);
     if (!user || user.status !== 'ACTIVE') {
       throw new UnauthorizedException('Account is not active');
     }

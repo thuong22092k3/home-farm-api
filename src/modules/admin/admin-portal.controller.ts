@@ -129,6 +129,21 @@ export class AdminPortalController {
     return this.store.list('partners', query);
   }
 
+  @Get('partners/owners')
+  @RequirePermissions('PARTNERS_WRITE')
+  partnerOwners() {
+    return this.store.list('users', { role: 'FARMER', status: 'ACTIVE' })
+      .map(({ id, name, email }) => ({ id, name, email }));
+  }
+
+  @Get('partners/:id')
+  @RequirePermissions('PARTNERS_READ')
+  partner(@Param('id') id: string) {
+    const record = this.store.get('partners', id);
+    const owner = this.store.findOne('users', (item) => item.id === record.ownerId);
+    return { ...record, ownerName: owner?.name };
+  }
+
   @Post('partners')
   @RequirePermissions('PARTNERS_WRITE')
   createPartner(
@@ -136,6 +151,11 @@ export class AdminPortalController {
     @CurrentUser() actor: Entity,
   ) {
     this.store.requireFields(body, ['name', 'type', 'ownerId', 'region']);
+    const owner = this.store.get('users', String(body.ownerId));
+    if (owner.role !== 'FARMER' || owner.status !== 'ACTIVE')
+      throw new BadRequestException('Chọn tài khoản nhà vườn đang hoạt động.');
+    if (!['FARM', 'COOPERATIVE', 'HTX'].includes(String(body.type)))
+      throw new BadRequestException('Loại đối tác không hợp lệ.');
     const partner = this.store.create('partners', {
       ...body,
       status: 'PENDING_APPROVAL',
@@ -166,7 +186,54 @@ export class AdminPortalController {
   @Paginated('admin-portal.approvals')
   @RequirePermissions('APPROVALS_MANAGE')
   approvals(@Query() query: Record<string, string>) {
-    return this.store.list('approvals', query);
+    return this.store.list('approvals', query).map((item) => this.describeApproval(item));
+  }
+
+  @Get('approvals/:id')
+  @RequirePermissions('APPROVALS_MANAGE')
+  approval(@Param('id') id: string) {
+    return this.describeApproval(this.store.get('approvals', id));
+  }
+
+  private describeApproval(approval: Entity) {
+    const collections: Record<string, Collection> = {
+      PLOT: 'plots', PARTNER: 'partners', FARMER_REGISTRATION: 'partners',
+      PLAN: 'plans', LIVESTREAM: 'liveStreams',
+    };
+    const type = String(approval.type);
+    const collection = collections[type];
+    const resourceId = type === 'FARMER_REGISTRATION' ? approval.partnerId : approval.resourceId;
+    const resource = collection && this.store.findOne(collection, (item) => item.id === resourceId);
+    const farm = resource && type === 'PLOT'
+      ? this.store.findOne('farms', (item) => item.id === resource.farmId)
+      : undefined;
+    const partner = type === 'PARTNER' || type === 'FARMER_REGISTRATION'
+      ? resource
+      : farm?.partnerId
+        ? this.store.findOne('partners', (item) => item.id === farm.partnerId)
+        : undefined;
+    const ownerId = farm?.farmerId ?? partner?.ownerId ??
+      (type === 'FARMER_REGISTRATION' ? approval.resourceId : undefined);
+    const owner = ownerId
+      ? this.store.findOne('users', (item) => item.id === ownerId)
+      : undefined;
+    const submitter = this.store.findOne('users', (item) => item.id === approval.submittedBy);
+    return {
+      ...approval,
+      subject: resource ? resource.cropType ?? resource.name ?? resource.title : undefined,
+      submitterName: submitter?.name,
+      resource: resource ? {
+        kind: resource.kind,
+        region: farm?.region ?? partner?.region ?? resource.region,
+        address: farm?.address ?? partner?.address ?? resource.address,
+        ownerName: owner?.name,
+        farmName: farm?.name ?? partner?.name,
+        season: resource.season,
+        price: resource.price,
+        expectedHarvestAt: resource.expectedHarvestAt,
+        imageUrls: resource.imageUrls ?? (resource.imageUrl ? [resource.imageUrl] : []),
+      } : undefined,
+    };
   }
 
   @Post('approvals')
@@ -190,7 +257,10 @@ export class AdminPortalController {
     @Body() body: Record<string, unknown>,
     @CurrentUser() actor: Entity,
   ) {
-    this.store.requireFields(body, ['decision']);
+    if (!['APPROVED', 'REJECTED'].includes(String(body.decision)))
+      throw new BadRequestException('Quyết định phê duyệt không hợp lệ.');
+    if (this.store.get('approvals', id).status !== 'PENDING')
+      throw new BadRequestException('Hồ sơ này đã được xử lý.');
     const approval = this.store.update('approvals', id, {
       status: body.decision,
       decisionNote: body.note,
@@ -208,7 +278,21 @@ export class AdminPortalController {
   @Paginated('admin-portal.orders')
   @RequirePermissions('ORDERS_READ')
   orders(@Query() query: Record<string, string>) {
-    return this.store.list('orders', query);
+    return this.store.list('orders', query).map((order) => this.describeOrder(order));
+  }
+
+  private describeOrder(order: Entity) {
+    const plot = this.store.findOne('plots', (item) => item.id === order.plotId);
+    const farm = plot && this.store.findOne('farms', (item) => item.id === plot.farmId);
+    const customer = this.store.findOne('users', (item) => item.id === order.customerId);
+    return {
+      ...order,
+      cropName: plot?.name ?? plot?.cropType,
+      farmName: farm?.name,
+      farmRegion: farm?.region,
+      customerName: customer?.name,
+      imageUrls: plot?.imageUrls ?? (plot?.imageUrl ? [plot.imageUrl] : []),
+    };
   }
 
   @Get('orders/:id')
@@ -216,7 +300,7 @@ export class AdminPortalController {
   order(@Param('id') id: string) {
     const order = this.store.get('orders', id);
     return {
-      ...order,
+      ...this.describeOrder(order),
       payments: this.store.list('payments', { orderId: id }),
       contract: this.store.findOne('contracts', (item) => item.orderId === id),
       shipment: this.store.findOne('shipments', (item) => item.orderId === id),
@@ -276,52 +360,6 @@ export class AdminPortalController {
     return plan;
   }
 
-  @Get('compliance')
-  @RequirePermissions('COMPLIANCE_MANAGE')
-  compliance(@Query() query: Record<string, string>) {
-    return {
-      qualityChecks: this.store.list('qualityChecks', query),
-      certifications: this.store.list('certifications', query),
-      heldHarvests: this.store.list('harvests', { status: 'QA_FAILED' }),
-    };
-  }
-
-  @Post('compliance/inspections')
-  @RequirePermissions('COMPLIANCE_MANAGE')
-  createInspection(
-    @Body() body: Record<string, unknown>,
-    @CurrentUser() actor: Entity,
-  ) {
-    this.store.requireFields(body, ['harvestId', 'inspectorId']);
-    const check = this.store.create('qualityChecks', {
-      ...body,
-      status: 'REQUESTED',
-      requestedBy: actor.id,
-    });
-    this.store.audit(actor.id, 'CREATE', 'QUALITY_CHECK', check.id);
-    return check;
-  }
-
-  @Patch('compliance/inspections/:id/confirm')
-  @RequirePermissions('COMPLIANCE_MANAGE')
-  confirmInspection(
-    @Param('id') id: string,
-    @Body() body: Record<string, unknown>,
-    @CurrentUser() actor: Entity,
-  ) {
-    this.store.requireFields(body, ['result']);
-    const check = this.store.update('qualityChecks', id, {
-      ...body,
-      status: 'CONFIRMED',
-      confirmedBy: actor.id,
-    });
-    this.store.update('harvests', String(check.harvestId), {
-      status: body.result === 'PASSED' ? 'QA_PASSED' : 'QA_FAILED',
-    });
-    this.store.audit(actor.id, 'CONFIRM', 'QUALITY_CHECK', id, body);
-    return check;
-  }
-
   @Get('finance')
   @RequirePermissions('FINANCE_MANAGE')
   finance() {
@@ -349,7 +387,10 @@ export class AdminPortalController {
     @Body() body: Record<string, unknown>,
     @CurrentUser() actor: Entity,
   ) {
-    this.store.requireFields(body, ['decision']);
+    if (!['APPROVED', 'REJECTED'].includes(String(body.decision)))
+      throw new BadRequestException('Quyết định phê duyệt không hợp lệ.');
+    if (this.store.get('approvals', id).status !== 'PENDING')
+      throw new BadRequestException('Hồ sơ này đã được xử lý.');
     const payout = this.store.update('payouts', id, {
       status: body.decision,
       decisionNote: body.note,
@@ -515,7 +556,21 @@ export class AdminPortalController {
     };
     const collection = collectionByType[String(approval.type)];
     if (collection && typeof approval.resourceId === 'string') {
-      this.store.update(collection, approval.resourceId, { status });
+      const resource = this.store.update(collection, approval.resourceId, {
+        status: collection === 'plots' && status === 'ACTIVE' ? 'AVAILABLE' : status,
+      });
+      if (collection === 'partners' && status === 'ACTIVE' && resource.ownerId &&
+          !this.store.findOne('farms', (farm) => farm.partnerId === resource.id)) {
+        this.store.create('farms', {
+          name: resource.name,
+          region: resource.region,
+          address: resource.address,
+          certifications: resource.certifications ?? [],
+          farmerId: resource.ownerId,
+          partnerId: resource.id,
+          status: 'ACTIVE',
+        });
+      }
     }
   }
 }

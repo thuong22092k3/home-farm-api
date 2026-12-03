@@ -1,3 +1,4 @@
+import { emit, recordPayment } from '../../platform/events/domain-events.js';
 import { Paginated } from '../../platform/pagination.js';
 import { createHash, randomBytes } from 'node:crypto';
 import QRCode from 'qrcode';
@@ -17,6 +18,7 @@ import {
   UseGuards,
   NotFoundException,
 } from '@nestjs/common';
+import { ManualPlatformTransaction } from '../../platform/platform-persistence.interceptor.js';
 import { PlatformStore } from '../../platform/platform-store.service.js';
 import { PortalAuthGuard } from '../../platform/auth/portal-auth.guard.js';
 import { RolesGuard } from '../../platform/auth/roles.guard.js';
@@ -41,12 +43,38 @@ export class PaymentController {
   constructor(private readonly store: PlatformStore) {}
 
   @Post('payments/intents')
+  @ManualPlatformTransaction()
   @UseGuards(PortalAuthGuard, RolesGuard)
   @Roles('CUSTOMER')
   async createIntent(
     @Body() body: Record<string, unknown>,
     @CurrentUser() customer: Entity,
   ) {
+    const intent = await this.store.run(() =>
+      this.prepareIntent(body, customer),
+    );
+    if (
+      intent.mode !== 'MOMO_SANDBOX' ||
+      typeof intent.checkoutUrl === 'string'
+    )
+      return intent;
+
+    // The pending attempt is committed before calling MoMo. A retry reuses its ID.
+    const checkoutUrl = await createMomoCheckout(
+      intent.id,
+      Number(intent.amount),
+    );
+    return this.store.run(() => {
+      const order = this.store.get('orders', String(intent.orderId));
+      const payment = this.store.get('payments', intent.id);
+      if (order.status !== 'PENDING_PAYMENT' || payment.status !== 'PENDING')
+        throw new BadRequestException('Order is not awaiting payment');
+      this.store.update('payments', payment.id, { checkoutUrl });
+      return { ...intent, checkoutUrl };
+    });
+  }
+
+  private prepareIntent(body: Record<string, unknown>, customer: Entity) {
     this.requireSandbox();
     this.store.requireFields(body, ['orderId', 'provider']);
     const provider =
@@ -56,7 +84,7 @@ export class PaymentController {
     const order = this.store.get('orders', String(body.orderId));
     if (order.customerId !== customer.id)
       throw new NotFoundException('Order not found');
-    if (order.status !== 'PENDING_PAYMENT')
+    if (order.status !== 'PENDING_PAYMENT' || this.successfulPayment(order.id))
       throw new BadRequestException('Order is not awaiting payment');
     if (provider === 'MOMO' && process.env.MOMO_SANDBOX_ENABLED === 'true') {
       const amount = Number(order.total);
@@ -80,19 +108,17 @@ export class PaymentController {
           mode: 'MOMO_SANDBOX',
           status: 'PENDING',
         });
-      const checkoutUrl =
-        typeof payment.checkoutUrl === 'string'
-          ? payment.checkoutUrl
-          : await createMomoCheckout(payment.id, amount);
-      this.store.update('payments', payment.id, { checkoutUrl });
       return {
         id: payment.id,
         orderId: order.id,
         provider,
         amount,
         status: payment.status,
-        mode: 'MOMO_SANDBOX',
-        checkoutUrl,
+        mode: 'MOMO_SANDBOX' as const,
+        checkoutUrl:
+          typeof payment.checkoutUrl === 'string'
+            ? payment.checkoutUrl
+            : undefined,
         expiresAt: order.paymentExpiresAt,
       };
     }
@@ -112,7 +138,7 @@ export class PaymentController {
       provider,
       amount: payment.amount,
       status: payment.status,
-      mode: 'SANDBOX',
+      mode: 'SANDBOX' as const,
       expiresAt: order.paymentExpiresAt,
       checkoutUrl: `/api/v1/payments/sandbox/${payment.id}?token=${token}`,
     };
@@ -187,7 +213,7 @@ export class PaymentController {
       throw new BadRequestException('Open the payment confirmation page first');
     if (payment.status !== 'PENDING') return this.result(payment.status);
     const order = this.store.get('orders', String(payment.orderId));
-    if (order.status !== 'PENDING_PAYMENT')
+    if (order.status !== 'PENDING_PAYMENT' || this.successfulPayment(order.id))
       throw new BadRequestException('Order is not awaiting payment');
     this.settle(payment, order);
     return this.result('SUCCEEDED');
@@ -229,7 +255,11 @@ export class PaymentController {
     )
       return;
     const order = this.store.get('orders', String(payment.orderId));
-    if (payment.status !== 'PENDING' || order.status !== 'PENDING_PAYMENT') {
+    if (
+      payment.status !== 'PENDING' ||
+      order.status !== 'PENDING_PAYMENT' ||
+      this.successfulPayment(order.id)
+    ) {
       this.store.update('payments', payment.id, {
         status: 'REQUIRES_RECONCILIATION',
         providerReference: body.transId,
@@ -240,21 +270,33 @@ export class PaymentController {
   }
 
   private settle(payment: Entity, order: Entity, providerReference?: unknown) {
-    this.store.update('payments', payment.id, {
+    const updated = this.store.update('payments', payment.id, {
       status: 'SUCCEEDED',
       providerReference,
+      succeededAt: new Date().toISOString(),
     });
-    this.store.update('orders', order.id, {
-      status: 'PAID',
-      paymentMethod: payment.provider,
-      paymentStatus: 'PAID',
-      paidAt: new Date().toISOString(),
-    });
+    if (process.env.HOMEFARM_SPLIT_MODE === 'true') {
+      emit(this.store, 'payment.succeeded.v1', order.id, {
+        orderId: order.id,
+        paymentId: payment.id,
+        customerId: String(order.customerId),
+      });
+      return;
+    }
+    recordPayment(this.store, order, updated);
     this.store.notify(
       String(order.customerId),
       'PAYMENT_SUCCEEDED',
       'Thanh toán thành công',
       { orderId: order.id },
+    );
+  }
+
+  private successfulPayment(orderId: string) {
+    return this.store.findOne(
+      'payments',
+      (payment) =>
+        payment.orderId === orderId && payment.status === 'SUCCEEDED',
     );
   }
 

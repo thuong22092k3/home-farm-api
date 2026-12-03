@@ -1,0 +1,32 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: homefarm-seed-demo
+  namespace: home-farm
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 120
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      containers:
+        - name: seed
+          image: homefarm-backend:staging-placeholder
+          command: ["node", "dist/apps/seed-platform.js"]
+          env:
+            - name: PLATFORM_ALLOW_DEMO_SEED
+              value: "true"
+            - name: PLATFORM_POSTGRES_URL
+              valueFrom:
+                secretKeyRef:
+                  name: homefarm-staging
+                  key: PLATFORM_POSTGRES_URL
+          volumeMounts:
+            - name: rds-ca
+              mountPath: /etc/homefarm/rds
+              readOnly: true
+      volumes:
+        - name: rds-ca
+          configMap:
+            name: homefarm-rds-ca

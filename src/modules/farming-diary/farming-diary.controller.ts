@@ -1,3 +1,5 @@
+import { emit } from '../../platform/events/domain-events.js';
+import { saveDiary } from './save-diary.js';
 import { Paginated } from '../../platform/pagination.js';
 import {
   Body,
@@ -17,27 +19,13 @@ export class FarmingDiaryController {
   @Post('diaries')
   create(@Body() body: Record<string, unknown>) {
     this.store.requireFields(body, ['farmerId', 'plotId', 'activityType']);
-    const plot = this.store.get('plots', String(body.plotId));
-    const diary = this.store.create('diaries', {
-      ...body,
-      mediaUrls: body.mediaUrls ?? [],
-      syncId: body.syncId ?? null,
-      syncStatus: 'SYNCED',
-      aiAnalysisStatus: 'PENDING',
-      occurredAt: body.occurredAt ?? new Date().toISOString(),
-    });
-    if (typeof plot.customerId === 'string')
-      this.store.notify(
-        plot.customerId,
-        'DIARY_UPDATED',
-        'Nhật ký cây trồng có cập nhật mới',
-        { diaryId: diary.id, plotId: plot.id },
-      );
-    return diary;
+    return saveDiary(this.store, body);
   }
   @Post('diaries/sync')
-  sync(@Body() body: { entries?: Record<string, unknown>[] }) {
-    return (body.entries ?? []).map((entry) => this.create(entry));
+  async sync(@Body() body: { entries?: Record<string, unknown>[] }) {
+    const records = [];
+    for (const entry of body.entries ?? []) records.push(await this.create(entry));
+    return records;
   }
   @Get('diaries')
   @Paginated('farming-diary.diaries')
@@ -54,13 +42,19 @@ export class FarmingDiaryController {
   }
   @Post('diaries/:id/ai-analysis')
   analyze(@Param('id') id: string, @Body() body: Record<string, unknown>) {
-    return this.store.update('diaries', id, {
+    const record = this.store.update('diaries', id, {
       aiAnalysisStatus: 'COMPLETED',
       growthStage: body.growthStage,
       diseaseRisk: body.diseaseRisk,
       fruitCount: body.fruitCount,
       model: body.model ?? 'YOLO/CNN',
     });
+    if (process.env.HOMEFARM_SPLIT_MODE === 'true')
+      emit(this.store, 'farming.recorded.v1', id, {
+        collection: 'diaries',
+        record,
+      });
+    return record;
   }
 
   @Post('iot/readings')
@@ -71,10 +65,16 @@ export class FarmingDiaryController {
       'temperature',
       'soilMoisture',
     ]);
-    return this.store.create('iotReadings', {
+    const record = this.store.create('iotReadings', {
       ...body,
       measuredAt: body.measuredAt ?? new Date().toISOString(),
     });
+    if (process.env.HOMEFARM_SPLIT_MODE === 'true')
+      emit(this.store, 'farming.recorded.v1', record.id, {
+        collection: 'iotReadings',
+        record,
+      });
+    return record;
   }
   @Get('iot/readings')
   @Paginated('farming-diary.iot-readings')

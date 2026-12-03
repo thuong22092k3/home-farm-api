@@ -1,8 +1,11 @@
+import { demoFarms, demoPlots } from './demo-orchards.js';
 import {
   BadRequestException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { PlatformPostgres } from './platform-postgres.service.js';
 import { randomUUID } from 'node:crypto';
 import { paginationKeys } from './pagination.js';
 import { ADMIN_PERMISSIONS, Entity, now } from './domain.js';
@@ -34,13 +37,21 @@ export type Collection =
   | 'campaigns'
   | 'settings'
   | 'auditLogs'
-  | 'certifications';
+  | 'certifications'
+  | 'outbox'
+  | 'eventReceipts';
 
 @Injectable()
 export class PlatformStore {
   private readonly data = new Map<Collection, Entity[]>();
 
-  constructor() {
+  private readonly requestData = new AsyncLocalStorage<
+    Map<Collection, Entity[]>
+  >();
+
+  constructor(
+    private readonly postgres: PlatformPostgres = new PlatformPostgres(),
+  ) {
     const timestamp = now();
     const base = (id: string, values: Record<string, unknown>): Entity => ({
       id,
@@ -90,6 +101,7 @@ export class PlatformStore {
         latitude: 11.9404,
         longitude: 108.4583,
       }),
+      ...demoFarms.map((farm) => base(farm.id, farm)),
     ]);
     this.data.set('plots', [
       base('plot-tomato-01', {
@@ -108,6 +120,7 @@ export class PlatformStore {
         status: 'AVAILABLE',
         expectedHarvestAt: '2027-01-30',
       }),
+      ...demoPlots.map((plot) => base(plot.id, plot)),
     ]);
     this.data.set('plans', [
       base('plan-seasonal', {
@@ -179,9 +192,50 @@ export class PlatformStore {
       'campaigns',
       'auditLogs',
       'certifications',
+      'outbox',
+      'eventReceipts',
     ] as Collection[]) {
       this.data.set(name, []);
     }
+  }
+
+  async run<T>(operation: () => T | Promise<T>) {
+    if (!this.postgres.enabled || this.requestData.getStore())
+      return operation();
+    return this.postgres.transaction(async (client) => {
+      const records = await this.postgres.load(this.data.keys(), client);
+      const before = structuredClone(records);
+      return this.requestData.run(records, async () => {
+        const result = await operation();
+        await this.postgres.save(client, records, before);
+        return result;
+      });
+    });
+  }
+
+  async seedDemo() {
+    await this.postgres.transaction((client) =>
+      this.postgres.save(client, this.data, new Map(), true),
+    );
+  }
+
+  async seedCatalog() {
+    const collections = ['farms', 'plots', 'plans', 'partners'] as const;
+    const records = new Map<Collection, Entity[]>(
+      collections.map((collection) => [
+        collection,
+        this.data.get(collection) ?? [],
+      ]),
+    );
+    await this.postgres.transaction((client) =>
+      this.postgres.save(client, records, new Map(), true),
+    );
+  }
+
+  findUser(id: string) {
+    return this.postgres.enabled
+      ? this.postgres.user(id)
+      : this.findOne('users', (item) => item.id === id);
   }
 
   list(collection: Collection, filters: Record<string, unknown> = {}) {
@@ -219,7 +273,11 @@ export class PlatformStore {
       if (
         order.status !== 'PENDING_PAYMENT' ||
         typeof order.paymentExpiresAt !== 'number' ||
-        order.paymentExpiresAt > time
+        order.paymentExpiresAt > time ||
+        this.requireCollection('payments').some(
+          (payment) =>
+            payment.orderId === order.id && payment.status === 'SUCCEEDED',
+        )
       )
         continue;
       const updatedAt = new Date(time).toISOString();
@@ -295,7 +353,10 @@ export class PlatformStore {
   }
 
   private requireCollection(collection: Collection) {
-    const items = this.data.get(collection);
+    const records = this.requestData.getStore();
+    if (this.postgres.enabled && !records)
+      throw new Error('PostgreSQL store accessed outside a transaction');
+    const items = (records ?? this.data).get(collection);
     if (!items) throw new Error(`Unknown collection ${collection}`);
     return items;
   }

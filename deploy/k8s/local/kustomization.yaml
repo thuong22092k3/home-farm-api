@@ -1,0 +1,22 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: home-farm
+resources:
+  - ../staging
+  - data.yaml
+images:
+  - name: homefarm-backend
+    newName: home-farm-backend
+    newTag: kind
+patches:
+  - target:
+      kind: Deployment
+      name: core|payment|farming|logistics|notification
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Never
+      - op: remove
+        path: /spec/template/spec/containers/0/volumeMounts
+      - op: remove
+        path: /spec/template/spec/volumes
