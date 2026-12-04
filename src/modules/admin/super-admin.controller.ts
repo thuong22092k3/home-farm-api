@@ -9,6 +9,7 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
+import { hashPassword } from '../../platform/auth/credentials.js';
 import { CurrentUser } from '../../platform/auth/current-user.decorator.js';
 import { PortalAuthGuard } from '../../platform/auth/portal-auth.guard.js';
 import { Roles } from '../../platform/auth/roles.decorator.js';
@@ -39,11 +40,14 @@ export class SuperAdminController {
   }
 
   @Post('admins')
-  createAdmin(
+  async createAdmin(
     @Body() body: Record<string, unknown>,
     @CurrentUser() superAdmin: Entity,
   ) {
     this.store.requireFields(body, ['name', 'email', 'password']);
+    if (typeof body.password !== 'string' || !body.password.length || body.password.length > 1024)
+      throw new BadRequestException('Invalid password');
+    const password = await hashPassword(body.password);
     if (this.store.findOne('users', (user) => user.email === body.email)) {
       throw new BadRequestException('Email already exists');
     }
@@ -51,7 +55,7 @@ export class SuperAdminController {
     const admin = this.store.create('users', {
       name: body.name,
       email: body.email,
-      password: body.password,
+      password,
       phone: body.phone,
       role: 'ADMIN',
       status: 'ACTIVE',

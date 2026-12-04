@@ -7,6 +7,7 @@ import {
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { PlatformPostgres } from './platform-postgres.service.js';
 import { randomUUID } from 'node:crypto';
+import { hashPassword } from './auth/credentials.js';
 import { paginationKeys } from './pagination.js';
 import { ADMIN_PERMISSIONS, Entity, now } from './domain.js';
 
@@ -39,7 +40,8 @@ export type Collection =
   | 'auditLogs'
   | 'certifications'
   | 'outbox'
-  | 'eventReceipts';
+  | 'eventReceipts'
+  | 'authSessions';
 
 @Injectable()
 export class PlatformStore {
@@ -194,6 +196,7 @@ export class PlatformStore {
       'certifications',
       'outbox',
       'eventReceipts',
+      'authSessions',
     ] as Collection[]) {
       this.data.set(name, []);
     }
@@ -214,8 +217,18 @@ export class PlatformStore {
   }
 
   async seedDemo() {
+    const records = new Map(this.data);
+    const users = await Promise.all(
+      (records.get('users') ?? []).map(async (user) => ({
+        ...user,
+        password: typeof user.password === 'string' && !user.password.startsWith('scrypt$')
+          ? await hashPassword(user.password)
+          : user.password,
+      })),
+    );
+    records.set('users', users);
     await this.postgres.transaction((client) =>
-      this.postgres.save(client, this.data, new Map(), true),
+      this.postgres.save(client, records, new Map(), true),
     );
   }
 
