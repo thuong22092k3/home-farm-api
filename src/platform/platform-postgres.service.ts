@@ -40,20 +40,34 @@ export class PlatformPostgres implements OnApplicationShutdown {
 
   async load(collections: Iterable<Collection>, client: PoolClient) {
     const records: Records = new Map();
+    const sharedCollections: Collection[] = [];
+    const params: Array<Collection | Collection[]> = [sharedCollections];
+    const queries = [
+      'SELECT collection, id, payload FROM home_farm.platform_records WHERE collection = ANY($1::text[])',
+    ];
+
     for (const collection of collections) {
+      records.set(collection, []);
       const table = tables.get(collection);
-      const result = table
-        ? await client.query<{ payload: Entity }>(
-            `SELECT payload FROM home_farm.${table} ORDER BY payload->>'createdAt', id`,
-          )
-        : await client.query<{ payload: Entity }>(
-            "SELECT payload FROM home_farm.platform_records WHERE collection = $1 ORDER BY payload->>'createdAt', id",
-            [collection],
-          );
-      records.set(
-        collection,
-        result.rows.map(({ payload }) => payload),
-      );
+      if (table) {
+        params.push(collection);
+        queries.push(
+          `SELECT $${params.length}::text AS collection, id, payload FROM home_farm.${table}`,
+        );
+      } else {
+        sharedCollections.push(collection);
+      }
+    }
+
+    if (!records.size) return records;
+
+    const result = await client.query<{ collection: Collection; payload: Entity }>(
+      `SELECT collection, payload FROM (${queries.join(' UNION ALL ')}) AS records
+       ORDER BY collection, payload->>'createdAt', id`,
+      params,
+    );
+    for (const { collection, payload } of result.rows) {
+      records.get(collection)?.push(payload);
     }
     return records;
   }
