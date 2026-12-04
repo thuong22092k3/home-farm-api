@@ -1,8 +1,9 @@
 import type { PlatformStore } from '../../platform/platform-store.service.js';
-import { countDiaryFruit } from './count-diary-fruit.js';
+import { BadRequestException } from '@nestjs/common';
+import { supportsFruitCount, isFruitImage } from './count-diary-fruit.js';
 import { emit } from '../../platform/events/domain-events.js';
 
-export async function saveDiary(store: PlatformStore, body: Record<string, unknown>) {
+export function saveDiary(store: PlatformStore, body: Record<string, unknown>) {
   const plot = store.get('plots', String(body.plotId));
   const syncId = body.syncId ?? body.clientEntryId;
   if (typeof syncId === 'string' && syncId.trim()) {
@@ -15,20 +16,47 @@ export async function saveDiary(store: PlatformStore, body: Record<string, unkno
     );
     if (previous) return previous;
   }
-  const {
-    id: _id,
-    createdAt: _createdAt,
-    updatedAt: _updatedAt,
-    fruitCount: _fruitCount,
-    fruitCountImageUrl: _fruitCountImageUrl,
-    ...fields
-  } = body;
+  const growthStage = body.growthStage;
+  if (
+    growthStage != null &&
+    (typeof growthStage !== 'string' ||
+      !['GROWING', 'FLOWERING', 'FRUITING', 'NEAR_HARVEST'].includes(
+        growthStage,
+      ))
+  )
+    throw new BadRequestException('Invalid growth stage');
+
+  const mediaUrls = Array.isArray(body.mediaUrls)
+    ? body.mediaUrls.filter(
+        (value): value is string => typeof value === 'string',
+      )
+    : [];
+  const fruitCountImageUrl = body.fruitCountImageUrl;
+  if (
+    fruitCountImageUrl != null &&
+    (!supportsFruitCount(plot.cropType) ||
+      !['FRUITING', 'NEAR_HARVEST'].includes(String(growthStage)) ||
+      !isFruitImage(fruitCountImageUrl) ||
+      !mediaUrls.includes(fruitCountImageUrl))
+  )
+    throw new BadRequestException(
+      'Choose an uploaded fruit image for a supported crop and growth stage',
+    );
+
   const diary = store.create('diaries', {
-    ...fields,
-    mediaUrls: body.mediaUrls ?? [],
+    plotId: plot.id,
+    farmerId: body.farmerId,
+    ...(typeof body.orderId === 'string' ? { orderId: body.orderId } : {}),
+    activityType: body.activityType,
+    title: body.title,
+    description: body.description,
+    growthStage,
+    mediaUrls,
     syncId: syncId ?? null,
     syncStatus: 'SYNCED',
-    aiAnalysisStatus: 'PENDING',
+    ...(fruitCountImageUrl
+      ? { fruitCountImageUrl, aiAnalysisStatus: 'PENDING' }
+      : {}),
     occurredAt: body.occurredAt ?? new Date().toISOString(),
   });
   const customerId =
@@ -46,11 +74,5 @@ export async function saveDiary(store: PlatformStore, body: Record<string, unkno
       },
     );
   }
-  const analysis = await countDiaryFruit(diary.mediaUrls, plot.cropType);
-  if (!analysis) return diary;
-  const record = store.update('diaries', diary.id, analysis);
-  if (process.env.HOMEFARM_SPLIT_MODE === 'true') {
-    emit(store, 'farming.recorded.v1', record.id, { collection: 'diaries', record });
-  }
-  return record;
+  return diary;
 }

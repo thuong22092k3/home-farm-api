@@ -81,11 +81,15 @@ export class FarmerPortalController extends FarmerScope {
   orders(
     @CurrentUser() farmer: Entity,
     @Query() query: Record<string, string>,
-  ) {
-    const plotIds = new Set(this.farmerPlots(farmer.id).map((item) => item.id));
-    return this.store
-      .list('orders', query)
-      .filter((item) => plotIds.has(String(item.plotId)));
+  ): Entity[] {
+    const { plotId, ...filters } = query;
+    const plots = new Map(this.farmerPlots(farmer.id).map((plot) => [plot.id, plot]));
+    return this.store.list('orders', filters).flatMap((order) => {
+      const plot = plots.get(String(order.plotId));
+      return plot && (!plotId || plotId === plot.id)
+        ? [{ ...order, plotName: plot.name ?? plot.cropType }]
+        : [];
+    });
   }
 
   @Get('orders/new')

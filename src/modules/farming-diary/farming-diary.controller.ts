@@ -2,7 +2,9 @@ import { emit } from '../../platform/events/domain-events.js';
 import { saveDiary } from './save-diary.js';
 import { Paginated } from '../../platform/pagination.js';
 import {
+  BadRequestException,
   Body,
+  UseGuards,
   Controller,
   Get,
   Param,
@@ -12,36 +14,88 @@ import {
 } from '@nestjs/common';
 import { PlatformStore } from '../../platform/platform-store.service.js';
 
+import { FarmerScope } from '../farmer/farmer-scope.js';
+import { CurrentUser } from '../../platform/auth/current-user.decorator.js';
+import { PortalAuthGuard } from '../../platform/auth/portal-auth.guard.js';
+import { RolesGuard } from '../../platform/auth/roles.guard.js';
+import { Roles } from '../../platform/auth/roles.decorator.js';
+import type { Entity } from '../../platform/domain.js';
+
+function customerDiary(entry: Entity) {
+  const {
+    orderId,
+    fruitCount,
+    aiAnalysisStatus,
+    analysisClaim,
+    analysisLeaseUntil,
+    farmerValidation,
+    farmerNote,
+    fruitCountImageUrl,
+    confirmedFruitCount,
+    model,
+    validatedAt,
+    ...diary
+  } = entry;
+  return typeof confirmedFruitCount === 'number'
+    ? { ...diary, confirmedFruitCount, fruitCountImageUrl, validatedAt }
+    : diary;
+}
+
 @Controller()
-export class FarmingDiaryController {
-  constructor(private readonly store: PlatformStore) {}
+export class FarmingDiaryController extends FarmerScope {
+  constructor(store: PlatformStore) {
+    super(store);
+  }
 
   @Post('diaries')
-  create(@Body() body: Record<string, unknown>) {
-    this.store.requireFields(body, ['farmerId', 'plotId', 'activityType']);
-    return saveDiary(this.store, body);
+  @UseGuards(PortalAuthGuard, RolesGuard)
+  @Roles('FARMER')
+  create(@Body() body: Record<string, unknown>, @CurrentUser() farmer: Entity) {
+    this.store.requireFields(body, ['plotId', 'activityType']);
+    this.assertOwnsPlot(farmer.id, String(body.plotId));
+    return saveDiary(this.store, {
+      ...body,
+      orderId: undefined,
+      farmerId: farmer.id,
+    });
   }
   @Post('diaries/sync')
-  async sync(@Body() body: { entries?: Record<string, unknown>[] }) {
+  @UseGuards(PortalAuthGuard, RolesGuard)
+  @Roles('FARMER')
+  sync(
+    @Body() body: { entries?: Record<string, unknown>[] },
+    @CurrentUser() farmer: Entity,
+  ) {
     const records = [];
-    for (const entry of body.entries ?? []) records.push(await this.create(entry));
+    for (const entry of body.entries ?? [])
+      records.push(this.create(entry, farmer));
     return records;
   }
   @Get('diaries')
   @Paginated('farming-diary.diaries')
   list(@Query() query: Record<string, string>) {
-    return this.store.list('diaries', query);
+    return this.store.list('diaries', query).map(customerDiary);
   }
   @Get('plots/:plotId/timeline')
   timeline(@Param('plotId') plotId: string) {
     return {
       plot: this.store.get('plots', plotId),
-      diaries: this.store.list('diaries', { plotId }),
+      diaries: this.store.list('diaries', { plotId }).map(customerDiary),
       iotReadings: this.store.list('iotReadings', { plotId }),
     };
   }
   @Post('diaries/:id/ai-analysis')
-  analyze(@Param('id') id: string, @Body() body: Record<string, unknown>) {
+  @UseGuards(PortalAuthGuard, RolesGuard)
+  @Roles('FARMER')
+  analyze(
+    @Param('id') id: string,
+    @Body() body: Record<string, unknown>,
+    @CurrentUser() farmer: Entity,
+  ) {
+    const diary = this.store.get('diaries', id);
+    this.assertOwnsPlot(farmer.id, String(diary.plotId));
+    if (diary.fruitCountImageUrl)
+      throw new BadRequestException('Use the journal analysis workflow');
     const record = this.store.update('diaries', id, {
       aiAnalysisStatus: 'COMPLETED',
       growthStage: body.growthStage,
