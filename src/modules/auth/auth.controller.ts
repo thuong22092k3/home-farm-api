@@ -115,7 +115,7 @@ export class AuthController {
         password: await hashPassword(password),
       });
     const data = { user: publicUser(user), ...this.createSession(user) };
-    return { ...this.response('login', data), ...data };
+    return this.response('login', data);
   }
 
   @Post('refresh')

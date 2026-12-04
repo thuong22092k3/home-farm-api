@@ -27,6 +27,9 @@ describe('AppController (e2e)', () => {
     const login = await api.post('/api/v1/auth/login')
       .send({ email: 'customer@homefarm.vn', password: '123456' }).expect(200);
     expect(login.body).toMatchObject({ success: true, code: 200, messageCode: 'success.auth.login' });
+    expect(login.body).not.toHaveProperty('user');
+    expect(login.body).not.toHaveProperty('accessToken');
+    expect(login.body).not.toHaveProperty('refreshToken');
     const { user, accessToken, refreshToken } = login.body.data;
     expect(accessToken.split('.')).toHaveLength(3);
     expect(user.id).toBe('user-customer');
