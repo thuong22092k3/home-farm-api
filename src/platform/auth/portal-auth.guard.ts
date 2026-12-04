@@ -4,6 +4,7 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
+import { authenticatedUserId } from './credentials.js';
 import { PlatformStore } from '../platform-store.service.js';
 
 type PortalRequest = {
@@ -21,16 +22,9 @@ export class PortalAuthGuard implements CanActivate {
     const bearer = Array.isArray(authorization)
       ? authorization[0]
       : authorization;
-    const tokenUserId = bearer?.startsWith('Bearer ')
-      ? bearer.slice(7).split('.')[0]
-      : undefined;
-    const headerUserId = request.headers['x-user-id'];
-    const userId =
-      tokenUserId ??
-      (Array.isArray(headerUserId) ? headerUserId[0] : headerUserId);
-
-    if (!userId) throw new UnauthorizedException('Authentication required');
-    const user = await this.store.findUser(userId);
+    if (!bearer?.startsWith('Bearer '))
+      throw new UnauthorizedException('Authentication required');
+    const user = await this.store.findUser(authenticatedUserId(bearer.slice(7)));
     if (!user || user.status !== 'ACTIVE') {
       throw new UnauthorizedException('Account is not active');
     }

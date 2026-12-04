@@ -29,7 +29,6 @@ export class CheckoutGatewayController {
     @Body() body: Record<string, unknown>,
     @CurrentUser() customer: Entity,
     @Headers('authorization') authorization?: string,
-    @Headers('x-user-id') legacyUserId?: string,
   ) {
     await this.store.run(() => {
       this.store.requireFields(body, ['orderId', 'provider']);
@@ -50,7 +49,6 @@ export class CheckoutGatewayController {
         headers: {
           'content-type': 'application/json',
           ...(authorization ? { authorization } : {}),
-          ...(legacyUserId ? { 'x-user-id': legacyUserId } : {}),
         },
         body: JSON.stringify({
           orderId: body.orderId,

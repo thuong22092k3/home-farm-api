@@ -8,6 +8,7 @@ import {
   Body,
   Controller,
   Get,
+  ForbiddenException,
   Header,
   Param,
   Patch,
@@ -21,6 +22,8 @@ import {
 import { ManualPlatformTransaction } from '../../platform/platform-persistence.interceptor.js';
 import { PlatformStore } from '../../platform/platform-store.service.js';
 import { PortalAuthGuard } from '../../platform/auth/portal-auth.guard.js';
+import { PermissionsGuard } from '../../platform/auth/permissions.guard.js';
+import { RequirePermissions } from '../../platform/auth/permissions.decorator.js';
 import { RolesGuard } from '../../platform/auth/roles.guard.js';
 import { Roles } from '../../platform/auth/roles.decorator.js';
 import { CurrentUser } from '../../platform/auth/current-user.decorator.js';
@@ -339,10 +342,23 @@ export class PaymentController {
 
   @Get('payments')
   @Paginated('payment.payments')
-  list(@Query() query: Record<string, string>) {
+  @UseGuards(PortalAuthGuard)
+  list(@Query() query: Record<string, string>, @CurrentUser() actor: Entity) {
+    if (actor.role === 'CUSTOMER') {
+      const ownedOrders = new Set(this.store.list('orders')
+        .filter((order) => order.customerId === actor.id).map((order) => order.id));
+      return this.store.list('payments', query)
+        .filter((payment) => typeof payment.orderId === 'string' && ownedOrders.has(payment.orderId));
+    }
+    const isAdmin = actor.role === 'ADMIN' || actor.role === 'SUPER_ADMIN';
+    if (!isAdmin || !Array.isArray(actor.permissions) || !actor.permissions.includes('FINANCE_MANAGE'))
+      throw new ForbiddenException('Access to payments is denied');
     return this.store.list('payments', query);
   }
   @Post('payments/:id/refund')
+  @UseGuards(PortalAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @RequirePermissions('FINANCE_MANAGE')
   refund(@Param('id') id: string, @Body() body: Record<string, unknown>) {
     const payment = this.store.get('payments', id);
     if (payment.mode === 'MOMO_SANDBOX')
@@ -360,8 +376,11 @@ export class PaymentController {
 
   @Get('farmer-wallet/:farmerId')
   @UseGuards(PortalAuthGuard, RolesGuard)
-  @Roles('FARMER', 'ADMIN')
-  wallet(@Param('farmerId') farmerId: string) {
+  @Roles('FARMER', 'ADMIN', 'SUPER_ADMIN')
+  wallet(@Param('farmerId') farmerId: string, @CurrentUser() actor: Entity) {
+    const allowed = actor.role === 'FARMER' ? actor.id === farmerId :
+      Array.isArray(actor.permissions) && actor.permissions.includes('FINANCE_MANAGE');
+    if (!allowed) throw new ForbiddenException('Access to this wallet is denied');
     const entries = this.store.list('walletEntries', { farmerId });
     return {
       farmerId,
@@ -373,13 +392,16 @@ export class PaymentController {
   @Post('farmer-wallet/payouts')
   @UseGuards(PortalAuthGuard, RolesGuard)
   @Roles('FARMER')
-  payout(@Body() body: Record<string, unknown>) {
-    this.store.requireFields(body, ['farmerId', 'amount', 'bankAccount']);
-    return this.store.create('payouts', { ...body, status: 'REQUESTED' });
+  payout(@Body() body: Record<string, unknown>, @CurrentUser() actor: Entity) {
+    this.store.requireFields(body, ['amount', 'bankAccount']);
+    return this.store.create('payouts', {
+      farmerId: actor.id, amount: body.amount, bankAccount: body.bankAccount, status: 'REQUESTED',
+    });
   }
   @Patch('farmer-wallet/payouts/:id')
-  @UseGuards(PortalAuthGuard, RolesGuard)
-  @Roles('ADMIN')
+  @UseGuards(PortalAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @RequirePermissions('FINANCE_MANAGE')
   updatePayout(@Param('id') id: string, @Body() body: Record<string, unknown>) {
     return this.store.update('payouts', id, body);
   }

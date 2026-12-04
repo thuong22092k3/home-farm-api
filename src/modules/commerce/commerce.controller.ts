@@ -259,25 +259,29 @@ export class CommerceController {
   }
 
   @Post('orders')
-  createOrder(@Body() body: Record<string, unknown>) {
+  @UseGuards(PortalAuthGuard, RolesGuard)
+  @Roles('CUSTOMER')
+  createOrder(@Body() body: Record<string, unknown>, @CurrentUser() actor: Entity) {
     this.store.requireFields(body, [
-      'customerId',
       'plotId',
       'planId',
       'fulfillmentMethod',
     ]);
+    if (!['HOME_DELIVERY', 'FARM_PICKUP'].includes(String(body.fulfillmentMethod)))
+      throw new BadRequestException('Invalid fulfillment method');
     const plot = this.store.get('plots', String(body.plotId));
     if (plot.status !== 'AVAILABLE')
       throw new BadRequestException('Plot is not available');
     const plan = this.store.get('plans', String(body.planId));
-    const discount = Number(body.discountAmount ?? 0);
-    const total = Math.max(
-      0,
-      Number(plot.price) * Number(plan.priceMultiplier) - discount,
-    );
+    const total = Number(plot.price) * Number(plan.priceMultiplier);
+    if (!Number.isFinite(total) || total <= 0)
+      throw new BadRequestException('Invalid order price');
     this.store.update('plots', plot.id, { status: 'RESERVED' });
     return this.store.create('orders', {
-      ...body,
+      customerId: actor.id,
+      plotId: plot.id,
+      planId: plan.id,
+      fulfillmentMethod: body.fulfillmentMethod,
       total,
       status: 'PENDING_PAYMENT',
       paymentMethod: null,
@@ -287,10 +291,12 @@ export class CommerceController {
     });
   }
   @Get('orders')
+  @UseGuards(PortalAuthGuard)
   @Paginated('commerce.orders')
-  orders(@Query() query: Record<string, string>) {
+  orders(@Query() query: Record<string, string>, @CurrentUser() actor: Entity) {
     return this.store
       .list('orders', query)
+      .filter((order) => this.canReadOrder(order, actor))
       .map((order) => withHarvestProgress(this.store, order));
   }
   @Get('orders/new-count')
@@ -309,8 +315,12 @@ export class CommerceController {
   }
 
   @Get('orders/:id')
-  order(@Param('id') id: string) {
-    return withHarvestProgress(this.store, this.store.get('orders', id));
+  @UseGuards(PortalAuthGuard)
+  order(@Param('id') id: string, @CurrentUser() actor: Entity) {
+    const order = this.store.get('orders', id);
+    if (!this.canReadOrder(order, actor))
+      throw new ForbiddenException('Access to this order is denied');
+    return withHarvestProgress(this.store, order);
   }
   @Get('orders/:id/conversation')
   @UseGuards(PortalAuthGuard)
@@ -397,6 +407,20 @@ export class CommerceController {
     });
   }
 
+  private farmerOwnsOrder(order: Entity, farmerId: string) {
+    const plot = this.store.findOne('plots', (item) => item.id === order.plotId);
+    return !!plot && !!this.store.findOne(
+      'farms', (farm) => farm.id === plot.farmId && farm.farmerId === farmerId,
+    );
+  }
+
+  private canReadOrder(order: Entity, actor: Entity) {
+    if (actor.role === 'CUSTOMER') return order.customerId === actor.id;
+    if (actor.role === 'FARMER') return this.farmerOwnsOrder(order, actor.id);
+    return (actor.role === 'ADMIN' || actor.role === 'SUPER_ADMIN') &&
+      Array.isArray(actor.permissions) && actor.permissions.includes('ORDERS_READ');
+  }
+
   private orderParticipants(id: string, actor: Entity) {
     const order = this.store.get('orders', id);
     const plot = this.store.get('plots', String(order.plotId));
@@ -421,8 +445,10 @@ export class CommerceController {
   @Patch('orders/:id/confirm')
   @UseGuards(PortalAuthGuard, RolesGuard)
   @Roles('FARMER')
-  confirm(@Param('id') id: string, @Body() body: Record<string, unknown>) {
+  confirm(@Param('id') id: string, @CurrentUser() actor: Entity) {
     const order = this.store.get('orders', id);
+    if (!this.farmerOwnsOrder(order, actor.id))
+      throw new ForbiddenException('Access to this order is denied');
     if (
       order.status !== 'PAID' &&
       !(
@@ -443,12 +469,18 @@ export class CommerceController {
     );
     return this.store.update('orders', id, {
       status: 'CONFIRMED',
-      confirmedBy: body.farmerId,
+      confirmedBy: actor.id,
     });
   }
   @Patch('orders/:id/cancel')
-  cancel(@Param('id') id: string, @Body() body: Record<string, unknown>) {
+  @UseGuards(PortalAuthGuard)
+  cancel(@Param('id') id: string, @Body() body: Record<string, unknown>, @CurrentUser() actor: Entity) {
     const order = this.store.get('orders', id);
+    const adminCanWrite = (actor.role === 'ADMIN' || actor.role === 'SUPER_ADMIN') &&
+      Array.isArray(actor.permissions) && actor.permissions.includes('ORDERS_WRITE');
+    if (!adminCanWrite && !(actor.role === 'CUSTOMER' && order.customerId === actor.id) &&
+      !(actor.role === 'FARMER' && this.farmerOwnsOrder(order, actor.id)))
+      throw new ForbiddenException('Access to this order is denied');
     if (
       ['HARVESTED', 'COMPLETED', 'EXPIRED', 'CANCELLED'].includes(
         String(order.status),
@@ -479,8 +511,11 @@ export class CommerceController {
   activate(
     @Param('orderId') orderId: string,
     @Body() body: Record<string, unknown>,
+    @CurrentUser() actor: Entity,
   ) {
     const order = this.store.get('orders', orderId);
+    if (!this.farmerOwnsOrder(order, actor.id))
+      throw new ForbiddenException('Access to this order is denied');
     if (order.status !== 'CONFIRMED')
       throw new BadRequestException('Order must be confirmed first');
     const existing = this.store.findOne(
@@ -506,8 +541,12 @@ export class CommerceController {
     return contract;
   }
   @Get('contracts')
+  @UseGuards(PortalAuthGuard)
   @Paginated('commerce.contracts')
-  contracts(@Query() query: Record<string, string>) {
-    return this.store.list('contracts', query);
+  contracts(@Query() query: Record<string, string>, @CurrentUser() actor: Entity) {
+    const allowedOrders = new Set(this.store.list('orders')
+      .filter((order) => this.canReadOrder(order, actor)).map((order) => order.id));
+    return this.store.list('contracts', query).filter((contract) =>
+      typeof contract.orderId === 'string' && allowedOrders.has(contract.orderId));
   }
 }

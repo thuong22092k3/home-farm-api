@@ -1,5 +1,6 @@
 x-platform: &platform
   HOMEFARM_SPLIT_MODE: "true"
+  AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-}
   PLATFORM_POSTGRES_URL: postgresql://homefarm:${HOMEFARM_LOCAL_DB_PASSWORD:-homefarm-local-only}@postgres:5432/homefarm
   RABBITMQ_URL: amqp://homefarm:${HOMEFARM_LOCAL_RABBIT_PASSWORD:-homefarm-local-rabbit}@rabbitmq:5672?heartbeat=10
 
