@@ -1,11 +1,15 @@
-import { emit } from '../../platform/events/domain-events.js';
+import { isFruitImage, supportsFruitCount } from './count-diary-fruit.js';
+import { updateDiaryAnalysis } from './fruit-count-worker.js';
 import { saveDiary } from './save-diary.js';
 import { Paginated } from '../../platform/pagination.js';
 import {
+  BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Get,
   Param,
+  Patch,
   Post,
   Query,
   UseGuards,
@@ -33,7 +37,14 @@ export class FarmerFarmingController extends FarmerScope {
     @CurrentUser() farmer: Entity,
     @Query() query: Record<string, string>,
   ) {
-    return this.store.list('diaries', { ...query, farmerId: farmer.id });
+    const { plotId, ...filters } = query;
+    const plots = new Map(this.farmerPlots(farmer.id).map((plot) => [plot.id, plot]));
+    return this.store.list('diaries', { ...filters, farmerId: farmer.id })
+      .filter((diary) => !plotId || diary.plotId === plotId)
+      .map((diary) => {
+        const plot = plots.get(String(diary.plotId));
+        return { ...diary, plotName: plot?.name ?? plot?.cropType };
+      });
   }
 
   @Post('journal')
@@ -43,6 +54,26 @@ export class FarmerFarmingController extends FarmerScope {
   ) {
     this.store.requireFields(body, ['plotId', 'activityType']);
     this.assertOwnsPlot(farmer.id, String(body.plotId));
+    if (body.orderId !== undefined) {
+      if (typeof body.orderId !== 'string')
+        throw new BadRequestException('Invalid order');
+      const order = this.store.get('orders', body.orderId);
+      if (
+        order.plotId !== body.plotId ||
+        ![
+          'CONFIRMED',
+          'GROWING',
+          'READY_TO_HARVEST',
+          'HARVESTED',
+          'FULFILLING',
+          'SHIPPING',
+          'COMPLETED',
+        ].includes(String(order.status))
+      )
+        throw new BadRequestException(
+          'Diary must belong to the adopted plot on this order',
+        );
+    }
     return saveDiary(this.store, { ...body, farmerId: farmer.id });
   }
 
@@ -52,7 +83,8 @@ export class FarmerFarmingController extends FarmerScope {
     @CurrentUser() farmer: Entity,
   ) {
     const records = [];
-    for (const entry of body.entries ?? []) records.push(await this.createJournal(entry, farmer));
+    for (const entry of body.entries ?? [])
+      records.push(await this.createJournal(entry, farmer));
     return records;
   }
 
@@ -80,28 +112,97 @@ export class FarmerFarmingController extends FarmerScope {
       .filter(
         (item) =>
           plotIds.has(String(item.plotId)) &&
-          item.aiAnalysisStatus === 'COMPLETED',
+          typeof item.fruitCountImageUrl === 'string',
       );
+  }
+
+  @Get('journal/:id')
+  journalDetail(@Param('id') id: string, @CurrentUser() farmer: Entity) {
+    const diary = this.store.get('diaries', id);
+    this.assertOwnsPlot(farmer.id, String(diary.plotId));
+    return diary;
+  }
+
+  @Patch('journal/:id')
+  editJournal(
+    @Param('id') id: string,
+    @Body() body: Record<string, unknown>,
+    @CurrentUser() farmer: Entity,
+  ) {
+    this.journalDetail(id, farmer);
+    const description =
+      typeof body.description === 'string' ? body.description.trim() : '';
+    if (!description || description.length > 2000)
+      throw new BadRequestException(
+        'Enter a diary description of 1–2000 characters',
+      );
+    return updateDiaryAnalysis(this.store, id, { description });
+  }
+
+  @Post('ai/:diaryId/retry')
+  retryAi(
+    @Param('diaryId') id: string,
+    @Body() body: Record<string, unknown>,
+    @CurrentUser() farmer: Entity,
+  ) {
+    const diary = this.journalDetail(id, farmer);
+    const plot = this.store.get('plots', String(diary.plotId));
+    const image = body.imageUrl ?? diary.fruitCountImageUrl;
+    if (
+      !supportsFruitCount(plot.cropType) ||
+      !isFruitImage(image) ||
+      !['FRUITING', 'NEAR_HARVEST'].includes(String(diary.growthStage))
+    )
+      throw new BadRequestException('Choose a supported image for this diary');
+    if (
+      diary.aiAnalysisStatus !== 'FAILED' &&
+      diary.aiAnalysisStatus !== 'COMPLETED'
+    )
+      throw new ConflictException('Analysis is not ready for retry');
+    const mediaUrls: unknown[] = Array.isArray(diary.mediaUrls)
+      ? diary.mediaUrls
+      : [];
+    return updateDiaryAnalysis(this.store, id, {
+      mediaUrls: [...new Set([...mediaUrls, image])],
+      fruitCountImageUrl: image,
+      aiAnalysisStatus: 'PENDING',
+      fruitCount: null,
+      confirmedFruitCount: null,
+      validatedAt: null,
+      farmerValidation: null,
+      analysisClaim: null,
+      analysisLeaseUntil: null,
+    });
   }
 
   @Post('ai/:diaryId/confirm')
   confirmAi(
-    @Param('diaryId') diaryId: string,
+    @Param('diaryId') id: string,
     @Body() body: Record<string, unknown>,
     @CurrentUser() farmer: Entity,
   ) {
-    const diary = this.store.get('diaries', diaryId);
-    this.assertOwnsPlot(farmer.id, String(diary.plotId));
-    const record = this.store.update('diaries', diaryId, {
-      farmerValidation: body.decision,
-      farmerNote: body.note,
+    const diary = this.journalDetail(id, farmer);
+    if (
+      diary.aiAnalysisStatus !== 'COMPLETED' &&
+      diary.aiAnalysisStatus !== 'FAILED'
+    )
+      throw new ConflictException('Analysis is still in progress');
+    if (typeof diary.fruitCountImageUrl !== 'string')
+      throw new BadRequestException('This diary has no selected image');
+    if (
+      body.imageUrl !== diary.fruitCountImageUrl ||
+      body.fruitCount !== (diary.fruitCount ?? null)
+    )
+      throw new ConflictException(
+        'The analysis changed. Reload the diary and try again.',
+      );
+    const count = body.confirmedFruitCount;
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0)
+      throw new BadRequestException('Count must be a non-negative integer');
+    return updateDiaryAnalysis(this.store, id, {
+      confirmedFruitCount: count,
+      farmerValidation: count === diary.fruitCount ? 'CONFIRMED' : 'CORRECTED',
       validatedAt: new Date().toISOString(),
     });
-    if (process.env.HOMEFARM_SPLIT_MODE === 'true')
-      emit(this.store, 'farming.recorded.v1', diaryId, {
-        collection: 'diaries',
-        record,
-      });
-    return record;
   }
 }

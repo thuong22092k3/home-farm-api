@@ -1,3 +1,5 @@
+import * as fruitCounting from '../src/modules/farming-diary/count-diary-fruit.js';
+import { FruitCountWorker } from '../src/modules/farming-diary/fruit-count-worker.js';
 import { issueAccessToken } from '../src/platform/auth/credentials.js';
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
@@ -13,6 +15,7 @@ describe('AppController (e2e)', () => {
   beforeEach(async () => {
     vi.stubEnv('AUTH_JWT_SECRET', 'home-farm-test-key-at-least-32-bytes');
     vi.stubEnv('PLATFORM_POSTGRES_URL', '');
+    vi.stubEnv('FRUIT_COUNT_WORKER', 'false');
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -71,6 +74,89 @@ describe('AppController (e2e)', () => {
     expect(payments.body.data).toEqual([]);
     await api.post(`/api/v1/payments/${payment.id}/refund`).set('Authorization', bearer(otherCustomer.id)).expect(403);
     await api.get('/api/v1/farmer-wallet/user-farmer').set('Authorization', bearer(otherFarmer.id)).expect(403);
+  });
+
+  it('queues fruit analysis, limits review to the farmer, and publishes only the reviewed count', async () => {
+    vi.stubEnv('FRUIT_COUNT_MEDIA_ORIGIN', 'http://localhost:3001');
+    const analysis = vi.spyOn(fruitCounting, 'countDiaryFruit');
+    const photo = 'http://localhost:3001/api/journal-media?image=12345678-1234-1234-1234-123456789012.jpg';
+    analysis.mockResolvedValueOnce({ aiAnalysisStatus: 'FAILED' })
+      .mockResolvedValueOnce({ aiAnalysisStatus: 'COMPLETED', fruitCount: 18, model: 'CITDET YOLO11m', fruitCountImageUrl: photo });
+    const store = app.get(PlatformStore);
+    const worker = app.get(FruitCountWorker);
+    const anotherFarmer = store.create('users', { role: 'FARMER', status: 'ACTIVE' });
+    const plotId = 'plot-demo-pomelo';
+    const api = request(app.getHttpServer());
+    const farmer = bearer('user-farmer');
+    const entry = {
+      plotId, activityType: 'WATERING', growthStage: 'FRUITING', mediaUrls: [photo],
+      fruitCountImageUrl: photo, confirmedFruitCount: 900, fruitCount: 901, syncId: 'fruit-flow',
+    };
+    try {
+      const created = await api.post('/api/v1/farmer/journal')
+        .set('Authorization', farmer).send(entry).expect(201);
+      expect(created.body.aiAnalysisStatus).toBe('PENDING');
+      expect(created.body).not.toHaveProperty('confirmedFruitCount');
+      expect(analysis).not.toHaveBeenCalled();
+      const id = created.body.id;
+      await api.post('/api/v1/farmer/journal').set('Authorization', farmer).send(entry).expect(201)
+        .expect((response) => expect(response.body.id).toBe(id));
+      await api.get(`/api/v1/farmer/journal/${id}`).set('Authorization', bearer(anotherFarmer.id)).expect(403);
+      await worker.processNext();
+      expect(store.get('diaries', id).aiAnalysisStatus).toBe('FAILED');
+      await api.post(`/api/v1/farmer/ai/${id}/retry`).set('Authorization', farmer).send({}).expect(201);
+      await worker.processNext();
+      expect(store.get('diaries', id).fruitCount).toBe(18);
+      const timeline = `/api/v1/plots/${plotId}/timeline`;
+      const pending = await api.get(timeline).expect(200);
+      expect(pending.body.diaries[0]).not.toHaveProperty('fruitCount');
+      expect(pending.body.diaries[0]).not.toHaveProperty('confirmedFruitCount');
+      const review = { imageUrl: photo, fruitCount: 18, confirmedFruitCount: 16 };
+      await api.post(`/api/v1/farmer/ai/${id}/confirm`).set('Authorization', bearer(anotherFarmer.id)).send(review).expect(403);
+      await api.post(`/api/v1/farmer/ai/${id}/confirm`).set('Authorization', farmer).send(review).expect(201);
+      const confirmed = await api.get(timeline).expect(200);
+      expect(confirmed.body.diaries[0]).toMatchObject({ confirmedFruitCount: 16, fruitCountImageUrl: photo, growthStage: 'FRUITING' });
+      expect(confirmed.body.diaries[0]).not.toHaveProperty('fruitCount');
+    } finally {
+      analysis.mockRestore();
+    }
+  });
+
+  it('publishes the growth stage with no analysis for a flowering diary', async () => {
+    const api = request(app.getHttpServer());
+    const created = await api.post('/api/v1/farmer/journal')
+      .set('Authorization', bearer('user-farmer'))
+      .send({ plotId: 'plot-demo-pomelo', activityType: 'WATERING', growthStage: 'FLOWERING' })
+      .expect(201);
+    expect(created.body.growthStage).toBe('FLOWERING');
+    expect(created.body).not.toHaveProperty('aiAnalysisStatus');
+    expect(created.body).not.toHaveProperty('confirmedFruitCount');
+  });
+
+  it('links journals to the confirmed order and paginates the exact plot history', async () => {
+    const store = app.get(PlatformStore);
+    const plotId = 'plot-demo-pomelo';
+    const order = store.create('orders', { plotId, status: 'CONFIRMED' });
+    const waiting = store.create('orders', { plotId, status: 'PAID' });
+    const farmer = bearer('user-farmer');
+    const api = request(app.getHttpServer());
+    const entry = { plotId, orderId: order.id, activityType: 'WATERING', description: 'Tưới cây' };
+    await api.post('/api/v1/farmer/journal').set('Authorization', farmer)
+      .send({ ...entry, orderId: waiting.id }).expect(400);
+    await api.post('/api/v1/farmer/journal').set('Authorization', farmer)
+      .send({ ...entry, plotId: 'plot-demo-mango' }).expect(400);
+    const created = await api.post('/api/v1/farmer/journal').set('Authorization', farmer).send(entry).expect(201);
+    expect(created.body.orderId).toBe(order.id);
+    await api.post('/api/v1/farmer/journal').set('Authorization', farmer).send(entry).expect(201);
+    const list = await api.get(`/api/v1/farmer/journal?plotId=${plotId}&page=2&size=1`)
+      .set('Authorization', farmer).expect(200);
+    expect(list.body).toMatchObject({ page: 2, totalPages: 2, totalItems: 2, hasNext: false });
+    expect(list.body.data).toHaveLength(1);
+    const edited = await api.patch(`/api/v1/farmer/journal/${created.body.id}`).set('Authorization', farmer)
+      .send({ description: 'Đã tưới và kiểm tra quả', plotId: 'plot-demo-mango' }).expect(200);
+    expect(edited.body).toMatchObject({ description: 'Đã tưới và kiểm tra quả', plotId, orderId: order.id });
+    const timeline = await api.get(`/api/v1/plots/${plotId}/timeline`).expect(200);
+    expect(timeline.body.diaries[0]).not.toHaveProperty('orderId');
   });
 
   it('/api/v1 (GET)', () => {

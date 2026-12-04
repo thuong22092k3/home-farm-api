@@ -202,11 +202,11 @@ export class PlatformStore {
     }
   }
 
-  async run<T>(operation: () => T | Promise<T>) {
+  async run<T>(operation: () => T | Promise<T>, collections?: Collection[]) {
     if (!this.postgres.enabled || this.requestData.getStore())
       return operation();
     return this.postgres.transaction(async (client) => {
-      const records = await this.postgres.load(this.data.keys(), client);
+      const records = await this.postgres.load(collections ?? this.data.keys(), client);
       const before = structuredClone(records);
       return this.requestData.run(records, async () => {
         const result = await operation();
@@ -281,6 +281,8 @@ export class PlatformStore {
   }
 
   private expireReservations() {
+    const scoped = this.requestData.getStore();
+    if (scoped && !scoped.has('orders')) return;
     const time = Date.now();
     for (const order of this.requireCollection('orders')) {
       if (

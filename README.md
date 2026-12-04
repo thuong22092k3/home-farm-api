@@ -272,6 +272,63 @@ backend, giải nén riêng `best.onnx` từ gói model, rồi cấu hình:
 
 Với Docker, dùng target `microservices-fruit-count` thay cho `microservices`,
 mount model vào container và chọn origin mà container truy cập được.
-Ảnh hợp lệ đầu tiên từ Farmer Portal trong nhật ký cây có múi mới sẽ được
-phân tích. Kết quả là số quả thuộc lớp `on_tree` trong ảnh. Nhật ký vẫn lưu
-nếu phân tích lỗi hoặc ảnh không thuộc phạm vi hỗ trợ.
+Bật `FRUIT_COUNT_WORKER=true` trên tiến trình API hoặc Farming chạy liên tục.
+Ảnh JPG, PNG hoặc WebP được nhà vườn chọn khi đăng nhật ký cây có múi ở giai đoạn
+đậu quả hoặc gần thu hoạch. Nhật ký được lưu trước, worker đếm số quả nhìn thấy
+trong ảnh sau. Khách chỉ thấy số đếm sau khi nhà vườn xác nhận ở chi tiết nhật ký.
+Với API chạy trên Vercel, tác vụ nền cần một tiến trình Farming chạy liên tục
+dùng chung PostgreSQL.
+
+#### Chạy thử cả luồng trên Mac
+
+Từ thư mục API, tạo môi trường Python và cài công cụ suy luận:
+
+```bash
+brew install python@3.13
+"$(brew --prefix python@3.13)/bin/python3.13" -m venv .venv-fruit-py313
+.venv-fruit-py313/bin/python -m pip install onnxruntime pillow numpy
+.venv-fruit-py313/bin/python -c "import onnxruntime, PIL, numpy; print(onnxruntime.__version__)"
+npm run build
+```
+
+Đặt file CITDET YOLO11m `best.onnx` tải từ gói model của dự án vào
+`models/best.onnx`, hoặc thay đường dẫn trong lệnh sau. Terminal API:
+
+```bash
+AUTH_JWT_SECRET="$(openssl rand -hex 32)" \
+PLATFORM_POSTGRES_URL='' HOMEFARM_SPLIT_MODE=false PORT=3003 \
+FRUIT_COUNT_WORKER=true FRUIT_COUNT_PYTHON="$PWD/.venv-fruit-py313/bin/python" \
+FRUIT_COUNT_MODEL_PATH="$PWD/models/best.onnx" \
+FRUIT_COUNT_MEDIA_ORIGIN=http://localhost:3001 \
+bun --no-env-file dist/main.js
+```
+
+Cấu hình trên dùng dữ liệu mẫu trong bộ nhớ và mất dữ liệu phiên thử khi tắt API.
+Terminal portal, chạy từ repo `home-farm-portal`:
+
+```bash
+HOMEFARM_MEDIA_LOCAL=true NEXT_PUBLIC_HOME_FARM_API_URL=http://localhost:3003/api/v1 \
+npm run dev -- --port 3001
+```
+
+Terminal web khách hàng, chạy từ repo `home-farm`:
+
+```bash
+NEXT_PUBLIC_API_URL=http://localhost:3003 npm run dev -- --port 3000
+```
+
+1. Đăng nhập Farmer ở `http://localhost:3001/login/farmer` bằng tài khoản demo cục bộ
+   `farmer@homefarm.vn` và mật khẩu `123456`. Chọn lô **Bưởi da xanh**.
+2. Tạo nhật ký, chọn **Đậu quả**, tải một ảnh rõ quả và chọn **Đếm quả bằng AI**.
+   Sau khi gửi, mở nhật ký vừa gửi. Số đếm có thể được sửa hoặc xác nhận ở đây.
+3. Để xem nhật ký từ web khách hàng, đăng nhập cục bộ bằng `customer@homefarm.vn`
+   và mật khẩu `123456`, tạo đơn thử cho cùng lô và đi qua luồng nhận cây,
+   rồi mở nhật ký của lô đó. Có thể kiểm tra trực tiếp response timeline
+   của lô mẫu tại `http://localhost:3003/api/v1/plots/plot-demo-pomelo/timeline`.
+4. Thử thêm nhật ký **Ra hoa**. Khách thấy ảnh và giai đoạn cây, không có số đếm.
+   Nếu model bị lỗi, nhật ký vẫn tồn tại và Farmer có thể thử lại hoặc xác nhận
+   số đếm thủ công.
+
+Chế độ ảnh local dùng thư mục tạm của máy và chỉ hoạt động trên portal chạy
+development qua localhost. Dùng đúng `localhost` khi mở portal để URL ảnh
+khớp cấu hình API.
