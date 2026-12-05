@@ -44,3 +44,11 @@ Dùng cùng một secret ngẫu nhiên cho API và ONNX. Dùng IAM credentials r
 Farmer Portal tải ảnh thẳng lên S3 bằng POST được Home Farm API ký qua phiên farmer. Giới hạn mỗi ảnh là 5 MB. Ai có URL ảnh đều mở được, kể cả ảnh nhật ký. Khách có quyền xem nhật ký nhận nuôi sẽ thấy kết quả sau khi farmer xác nhận số quả nhìn thấy. Phạm vi nhận diện hiện là cây có múi và ảnh JPEG, PNG hoặc WebP. Dự đoán đếm quả trong ảnh, còn số thu hoạch thực tế cập nhật riêng.
 
 Kiểm tra production bằng một ảnh mới ở hồ sơ lô và một ảnh cây có múi trong nhật ký. Mở URL ảnh trong cửa sổ ẩn danh, chọn **Dự đoán số quả**, xác nhận rồi mở nhật ký bằng tài khoản khách. Ảnh cũ trỏ về localhost hoặc prefix riêng tư cần tải lại hay chuyển file và cập nhật URL đã lưu.
+
+Khi chạy `make dev DB=neon`, Farmer Portal cũng gửi ảnh lên S3. Trước khi chạy,
+đặt `HOMEFARM_MEDIA_BUCKET`, `HOMEFARM_MEDIA_REGION`, `AWS_ACCESS_KEY_ID` và
+`AWS_SECRET_ACCESS_KEY` trong môi trường của tiến trình API hoặc trong
+`.env.s3.local` của repo API. Script cũng đọc các biến S3 từ `.env` và
+`.env.local`, hỗ trợ tên `AWS_S3_BUCKET` và `AWS_REGION` làm giá trị dự phòng. Thêm
+`http://localhost:3001` (hoặc origin đang mở Farmer Portal) vào `AllowedOrigins`
+của CORS trên S3. Với `make dev DB=memory`, ảnh demo được lưu cục bộ.
