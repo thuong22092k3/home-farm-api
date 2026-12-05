@@ -223,6 +223,7 @@ export class PaymentController {
   }
 
   @Post('payments/momo/ipn')
+  @ManualPlatformTransaction()
   @HttpCode(204)
   async momoIpn(@Body() body: Record<string, unknown>) {
     verifyMomoNotification(body);
@@ -232,9 +233,13 @@ export class PaymentController {
       typeof body.resultCode !== 'number'
     )
       throw new BadRequestException('Invalid MoMo transaction identifiers');
-    let payment = this.store.get('payments', body.orderId);
-    if (payment.mode !== 'MOMO_SANDBOX' || payment.amount !== body.amount)
-      throw new BadRequestException('MoMo notification does not match payment');
+    const paymentId = body.orderId;
+    const payment = await this.store.run(() => {
+      const current = this.store.get('payments', paymentId);
+      if (current.mode !== 'MOMO_SANDBOX' || current.amount !== body.amount)
+        throw new BadRequestException('MoMo notification does not match payment');
+      return current;
+    });
     if (
       body.resultCode !== 0 ||
       payment.status === 'SUCCEEDED' ||
@@ -242,34 +247,40 @@ export class PaymentController {
     )
       return;
     if (
-      !(await confirmSharedMomoPayment(
-        body.orderId,
-        Number(payment.amount),
-        body.transId,
-      ))
+      !(await confirmSharedMomoPayment(paymentId, Number(payment.amount), body.transId))
     )
       throw new BadRequestException(
         'MoMo sandbox has not confirmed this payment',
       );
-    payment = this.store.get('payments', body.orderId);
-    if (
-      payment.status === 'SUCCEEDED' ||
-      payment.status === 'REQUIRES_RECONCILIATION'
-    )
-      return;
-    const order = this.store.get('orders', String(payment.orderId));
-    if (
-      payment.status !== 'PENDING' ||
-      order.status !== 'PENDING_PAYMENT' ||
-      this.successfulPayment(order.id)
-    ) {
-      this.store.update('payments', payment.id, {
-        status: 'REQUIRES_RECONCILIATION',
-        providerReference: body.transId,
-      });
-      return;
-    }
-    this.settle(payment, order, body.transId);
+
+    // Re-read after the provider call because the reservation may have expired.
+    await this.store.run(() => {
+      const current = this.store.get('payments', paymentId);
+      if (
+        current.status === 'SUCCEEDED' ||
+        current.status === 'REQUIRES_RECONCILIATION'
+      )
+        return;
+      const order = this.store.get('orders', String(current.orderId));
+      if (
+        current.status !== 'PENDING' ||
+        order.status !== 'PENDING_PAYMENT' ||
+        this.successfulPayment(order.id)
+      ) {
+        this.store.update('payments', current.id, {
+          status: 'REQUIRES_RECONCILIATION',
+          providerReference: body.transId,
+        });
+        this.store.notify(
+          String(order.customerId),
+          'PAYMENT_REQUIRES_RECONCILIATION',
+          'Đã nhận thông báo thanh toán. Giao dịch đang được đối soát.',
+          { orderId: order.id },
+        );
+        return;
+      }
+      this.settle(current, order, body.transId);
+    });
   }
 
   private settle(payment: Entity, order: Entity, providerReference?: unknown) {
