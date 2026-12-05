@@ -6,6 +6,7 @@ import {
   Controller,
   Get,
   ForbiddenException,
+  NotFoundException,
   Param,
   Patch,
   Post,
@@ -17,7 +18,7 @@ import { PortalAuthGuard } from '../../platform/auth/portal-auth.guard.js';
 import { RolesGuard } from '../../platform/auth/roles.guard.js';
 import { Roles } from '../../platform/auth/roles.decorator.js';
 import { CurrentUser } from '../../platform/auth/current-user.decorator.js';
-import type { Entity } from '../../platform/domain.js';
+import { type Entity, orderInventoryPlotIds } from '../../platform/domain.js';
 import { provinces, wardsByProvince } from './administrative-units.js';
 
 // Former province names under Resolution 202/2025/QH15.
@@ -66,11 +67,42 @@ export class CommerceController {
   farms(@Query() query: Record<string, string>) {
     return this.store.list('farms', query);
   }
+  @Get('farms/:id/map')
+  farmMap(@Param('id') id: string) {
+    const farm = this.store.get('farms', id);
+    const plots = this.store.list('plots').filter((plot) => plot.farmId === id);
+    return {
+      farm: { id, name: farm.name, region: farm.region, certifications: farm.certifications, imageUrl: farm.imageUrl, mapOutline: farm.mapOutline },
+      plots: plots.filter((plot) => ['AVAILABLE', 'RESERVED', 'ADOPTED', 'GROWING', 'HARVESTED'].includes(String(plot.status)))
+        .map((plot) => ({
+          id: plot.id, name: plot.name ?? plot.cropType, cropType: plot.cropType,
+          parentPlotId: plot.parentPlotId, kind: plot.kind ?? 'TREE',
+          status: plot.status, price: plot.price, season: plot.season, imageUrl: plot.imageUrl,
+          mapRow: plot.mapRow, mapColumn: plot.mapColumn,
+          mapOutline: plot.kind === 'LOT' ? plot.mapOutline : undefined,
+          mapPin: plot.kind !== 'LOT' && !plot.parentPlotId ? plot.mapPin : undefined,
+          available: this.canReservePlot(plot, plots),
+        })),
+    };
+  }
+
+  private canReservePlot(plot: Entity, plots: Entity[]) {
+    if (plot.status !== 'AVAILABLE') return false;
+    if (plot.parentPlotId) {
+      const parent = plots.find((entry) => entry.id === plot.parentPlotId);
+      if (!parent || parent.kind !== 'LOT' || parent.status !== 'AVAILABLE') return false;
+    }
+    if (plot.kind !== 'LOT') return true;
+    const children = plots.filter((child) => child.parentPlotId === plot.id &&
+      child.status !== 'REJECTED' && !String(child.status).startsWith('SKETCH_'));
+    return children.length > 0 && children.every((child) => child.status === 'AVAILABLE');
+  }
+
   @Get('farms/:id')
   farm(@Param('id') id: string) {
     return {
       ...this.store.get('farms', id),
-      plots: this.store.list('plots', { farmId: id }),
+      plots: this.store.list('plots', { farmId: id }).filter((plot) => !String(plot.status).startsWith('SKETCH_')),
     };
   }
   @Get('plots')
@@ -90,7 +122,7 @@ export class CommerceController {
       priceBelow,
       ...filters
     } = query;
-    const plots = this.store.list('plots', filters);
+    const plots = this.store.list('plots', filters).filter((plot) => !String(plot.status).startsWith('SKETCH_'));
     const normalize = (value: unknown) =>
       String(value ?? '')
         .normalize('NFD')
@@ -250,7 +282,10 @@ export class CommerceController {
   }
   @Get('plots/:id')
   plot(@Param('id') id: string) {
-    return this.store.get('plots', id);
+    const plot = this.store.get('plots', id);
+    if (String(plot.status).startsWith('SKETCH_'))
+      throw new NotFoundException('Không tìm thấy cây hoặc lô.');
+    return plot;
   }
   @Get('plans')
   @Paginated('commerce.plans')
@@ -270,16 +305,37 @@ export class CommerceController {
     if (!['HOME_DELIVERY', 'FARM_PICKUP'].includes(String(body.fulfillmentMethod)))
       throw new BadRequestException('Invalid fulfillment method');
     const plot = this.store.get('plots', String(body.plotId));
-    if (plot.status !== 'AVAILABLE')
-      throw new BadRequestException('Plot is not available');
+    const farmPlots = this.store.list('plots').filter((entry) => entry.farmId === plot.farmId);
+    const requested = body.treeIds;
+    if (requested !== undefined && (plot.kind !== 'LOT' || !Array.isArray(requested) || requested.length < 2 ||
+        requested.length > 100 || requested.some((id) => typeof id !== 'string') ||
+        new Set(requested).size !== requested.length))
+      throw new BadRequestException('Chọn từ 2 đến 100 cây khác nhau trong cùng nhà vườn.');
+    const group = Array.isArray(requested) ? farmPlots.filter((tree) =>
+      tree.kind !== 'LOT' && typeof tree.parentPlotId === 'string' && requested.includes(tree.id)) : [];
+    if (Array.isArray(requested) && (group.length !== requested.length || !group.some((tree) => tree.parentPlotId === plot.id)))
+      throw new BadRequestException('Các cây phải thuộc cùng nhà vườn và có ít nhất một cây trong lô đang chọn.');
+    const inventory = group.length ? group : [plot];
+    if (inventory.some((item) => !this.canReservePlot(item, farmPlots)))
+      throw new BadRequestException('Cây hoặc lô đã được giữ chỗ hoặc nhận nuôi');
     const plan = this.store.get('plans', String(body.planId));
-    const total = Number(plot.price) * Number(plan.priceMultiplier);
+    const subtotal = inventory.reduce((sum, item) => sum + Number(item.price), 0);
+    const total = Math.round(subtotal * Number(plan.priceMultiplier));
     if (!Number.isFinite(total) || total <= 0)
       throw new BadRequestException('Invalid order price');
-    this.store.update('plots', plot.id, { status: 'RESERVED' });
+    for (const item of inventory) this.store.update('plots', item.id, { status: 'RESERVED' });
     return this.store.create('orders', {
       customerId: actor.id,
-      plotId: plot.id,
+      plotId: inventory[0].id,
+      adoptionKind: group.length ? 'TREE_GROUP' : plot.kind === 'LOT' ? 'LOT' : 'TREE',
+      ...(group.length ? {
+        adoptionLotId: plot.id,
+        adoptionLotIds: [...new Set(group.map((tree) => tree.parentPlotId))],
+        adoptedTreeIds: group.map(({ id }) => id),
+        adoptionBasePrice: subtotal,
+      } : plot.kind === 'LOT' ? {
+        adoptedTreeIds: farmPlots.filter((tree) => tree.parentPlotId === plot.id && tree.status === 'AVAILABLE').map((tree) => tree.id),
+      } : {}),
       planId: plan.id,
       fulfillmentMethod: body.fulfillmentMethod,
       total,
@@ -290,6 +346,32 @@ export class CommerceController {
       harvestDate: plot.expectedHarvestAt,
     });
   }
+  @Patch('orders/:id/plan')
+  @UseGuards(PortalAuthGuard, RolesGuard)
+  @Roles('CUSTOMER')
+  changePlan(@Param('id') id: string, @Body() body: Record<string, unknown>, @CurrentUser() actor: Entity) {
+    const order = this.store.get('orders', id);
+    if (order.customerId !== actor.id)
+      throw new ForbiddenException('Access to this order is denied');
+    if (order.status !== 'PENDING_PAYMENT')
+      throw new BadRequestException('Chỉ đổi gói khi đơn chờ thanh toán');
+    if (order.planId === body.planId) return order;
+    const attempts = this.store.list('payments').filter((payment) => payment.orderId === id);
+    if (attempts.some((payment) => payment.status === 'SUCCEEDED' ||
+        (payment.mode === 'MOMO_SANDBOX' && payment.status === 'PENDING')))
+      throw new BadRequestException('Đơn đang có giao dịch thanh toán, chưa thể đổi gói');
+    const plot = this.store.get('plots', String(order.plotId));
+    const plan = this.store.get('plans', String(body.planId));
+    const total = Math.round(Number(order.adoptionBasePrice ?? plot.price) * Number(plan.priceMultiplier));
+    if (!Number.isFinite(total) || total <= 0 || plan.status === 'INACTIVE' || plan.status === 'DRAFT')
+      throw new BadRequestException('Gói nhận nuôi không hợp lệ');
+    for (const payment of attempts) {
+      if (payment.status === 'PENDING')
+        this.store.update('payments', payment.id, { status: 'CANCELLED' });
+    }
+    return this.store.update('orders', id, { planId: plan.id, total });
+  }
+
   @Get('orders')
   @UseGuards(PortalAuthGuard)
   @Paginated('commerce.orders')
@@ -457,10 +539,8 @@ export class CommerceController {
       )
     )
       throw new BadRequestException('Order is not ready for confirmation');
-    this.store.update('plots', String(order.plotId), {
-      status: 'ADOPTED',
-      customerId: order.customerId,
-    });
+    for (const plotId of orderInventoryPlotIds(order))
+      this.store.update('plots', plotId, { status: 'ADOPTED', customerId: order.customerId });
     this.store.notify(
       String(order.customerId),
       'ORDER_CONFIRMED',
@@ -495,13 +575,11 @@ export class CommerceController {
       )
     )
       throw new BadRequestException('Payment confirmation is being processed');
-    this.store.update('plots', String(order.plotId), {
-      status: 'AVAILABLE',
-      customerId: null,
-    });
+    for (const plotId of orderInventoryPlotIds(order))
+      this.store.update('plots', plotId, { status: 'AVAILABLE', customerId: null });
     return this.store.update('orders', id, {
       status: 'CANCELLED',
-      cancelReason: body.reason,
+      cancelReason: body?.reason,
     });
   }
 

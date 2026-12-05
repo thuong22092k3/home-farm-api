@@ -14,7 +14,7 @@ import { CurrentUser } from '../../platform/auth/current-user.decorator.js';
 import { PortalAuthGuard } from '../../platform/auth/portal-auth.guard.js';
 import { Roles } from '../../platform/auth/roles.decorator.js';
 import { RolesGuard } from '../../platform/auth/roles.guard.js';
-import type { Entity } from '../../platform/domain.js';
+import { type Entity, orderJournalPlotId } from '../../platform/domain.js';
 import { PlatformStore } from '../../platform/platform-store.service.js';
 
 import { FarmerScope } from '../farmer/farmer-scope.js';
@@ -71,14 +71,33 @@ export class FarmerLogisticsController extends FarmerScope {
       'harvests',
       (item) => item.orderId === order.id,
     );
-    if (previous?.farmerId === farmer.id) return previous;
-    if (!['CONFIRMED', 'GROWING'].includes(String(order.status)))
+    if (previous && previous.farmerId !== farmer.id)
+      throw new NotFoundException('Không tìm thấy đợt thu hoạch.');
+    const { batchId, finalize } = body;
+    const groupActual = order.adoptionKind === 'TREE_GROUP'
+      ? this.groupActual(order, body.treeHarvests)
+      : undefined;
+    const actualFruitCount = groupActual?.fruitCount ?? body.actualFruitCount;
+    if (batchId !== undefined && (typeof batchId !== 'string' || !/^[a-z0-9-]{16,64}$/i.test(batchId)))
+      throw new BadRequestException('Mã đợt thu hoạch không hợp lệ.');
+    if (actualFruitCount !== undefined &&
+        (typeof actualFruitCount !== 'number' || !Number.isSafeInteger(actualFruitCount) || actualFruitCount < 0 || actualFruitCount > 1_000_000))
+      throw new BadRequestException('Nhập số trái thực thu hợp lệ.');
+    if (finalize !== undefined && typeof finalize !== 'boolean')
+      throw new BadRequestException('Trạng thái chốt thu hoạch không hợp lệ.');
+    if ((finalize === false || previous?.status === 'IN_PROGRESS') && (!batchId || actualFruitCount === undefined))
+      throw new BadRequestException('Ghi số trái thực thu cho từng đợt.');
+    const batches = (previous?.batches ?? []) as { id: string; actualYieldKg: number; actualFruitCount?: number }[];
+    if (previous && (!batchId || batches.some((batch) => batch.id === batchId))) return previous;
+    if (previous && previous.status !== 'IN_PROGRESS')
+      throw new BadRequestException('Đơn đã chốt thu hoạch.');
+    if (!['CONFIRMED', 'GROWING', 'READY_TO_HARVEST'].includes(String(order.status)))
       throw new BadRequestException('Đơn chưa sẵn sàng thu hoạch.');
-    const actualYieldKg = body.actualYieldKg;
+    const actualYieldKg = groupActual?.yieldKg ?? body.actualYieldKg;
     if (
       typeof actualYieldKg !== 'number' ||
       !Number.isFinite(actualYieldKg) ||
-      actualYieldKg <= 0
+      actualYieldKg <= 0 || actualYieldKg > 1_000_000
     )
       throw new BadRequestException('Sản lượng phải lớn hơn 0 kg.');
     const imageUrls = body.imageUrls ?? [];
@@ -89,21 +108,65 @@ export class FarmerLogisticsController extends FarmerScope {
     const note = body.note;
     if (note !== undefined && (typeof note !== 'string' || note.length > 2000))
       throw new BadRequestException('Ghi chú thu hoạch tối đa 2.000 ký tự.');
-    const harvest = this.store.create('harvests', {
+    const date = body.harvestedAt ?? new Date().toISOString();
+    if (typeof date !== 'string' || !Number.isFinite(Date.parse(date)))
+      throw new BadRequestException('Ngày thu hoạch không hợp lệ.');
+    const finished = finalize !== false;
+    const nextBatches = typeof batchId === 'string'
+      ? [...batches, { id: batchId, actualYieldKg, actualFruitCount, harvestedAt: date, imageUrls, note,
+          ...(groupActual ? { treeHarvests: groupActual.rows } : {}) }]
+      : [];
+    const payload = {
       orderId: order.id,
-      plotId: order.plotId,
-      actualYieldKg,
-      imageUrls: [...new Set(imageUrls)],
+      plotId: orderJournalPlotId(order),
+      actualYieldKg: previous
+        ? Math.round((Number(previous.actualYieldKg) + actualYieldKg) * 1000) / 1000
+        : actualYieldKg,
+      ...(typeof actualFruitCount === 'number' ? { actualFruitCount: Number(previous?.actualFruitCount ?? 0) + actualFruitCount } : {}),
+      ...(nextBatches.length ? { batches: nextBatches } : {}),
+      imageUrls: [...new Set([...(Array.isArray(previous?.imageUrls) ? previous.imageUrls : []), ...imageUrls])].slice(0, 10),
       ...(typeof note === 'string' && note.trim() ? { note: note.trim() } : {}),
       farmerId: farmer.id,
-      status: 'AWAITING_QA',
-      harvestedAt: body.harvestedAt ?? new Date().toISOString(),
-    });
+      status: finished ? 'AWAITING_QA' : 'IN_PROGRESS',
+      harvestedAt: date,
+    };
+    const harvest = previous ? this.store.update('harvests', previous.id, payload) : this.store.create('harvests', payload);
     this.store.update('orders', order.id, {
-      status: 'HARVESTED',
+      ...(finished ? { status: 'HARVESTED' } : {}),
       harvestId: harvest.id,
     });
     return harvest;
+  }
+
+  private groupActual(order: Entity, value: unknown) {
+    const allowed = new Set(Array.isArray(order.adoptedTreeIds) ? order.adoptedTreeIds : []);
+    if (!Array.isArray(value) || !value.length || value.length > allowed.size)
+      throw new BadRequestException('Ghi thực thu theo các cây trong đơn.');
+    const rows = value.map((row) => {
+      const { treeId, fruitCount, yieldKg } = row ?? {};
+      if (!allowed.delete(treeId) || !Number.isSafeInteger(fruitCount) || fruitCount < 0 || fruitCount > 1_000_000 ||
+          typeof yieldKg !== 'number' || !Number.isFinite(yieldKg) || yieldKg < 0 || yieldKg > 1_000_000)
+        throw new BadRequestException('Mỗi cây trong đơn cần một số liệu thực thu hợp lệ.');
+      return { treeId, fruitCount, yieldKg };
+    });
+    return {
+      rows,
+      fruitCount: rows.reduce((sum, row) => sum + row.fruitCount, 0),
+      yieldKg: rows.reduce((sum, row) => sum + row.yieldKg, 0),
+    };
+  }
+
+  @Post('harvests/:id/finalize')
+  finalizeHarvest(@Param('id') id: string, @CurrentUser() farmer: Entity) {
+    const harvest = this.store.get('harvests', id);
+    if (harvest.farmerId !== farmer.id) throw new NotFoundException('Không tìm thấy đợt thu hoạch.');
+    const order = this.store.get('orders', String(harvest.orderId));
+    this.assertOwnsPlot(farmer.id, String(order.plotId));
+    if (harvest.status !== 'IN_PROGRESS') return harvest;
+    if (order.harvestId !== id || !['CONFIRMED', 'GROWING', 'READY_TO_HARVEST'].includes(String(order.status)))
+      throw new BadRequestException('Đơn chưa sẵn sàng chốt thu hoạch.');
+    this.store.update('orders', order.id, { status: 'HARVESTED' });
+    return this.store.update('harvests', id, { status: 'AWAITING_QA' });
   }
 
   @Patch('harvests/:id/progress')

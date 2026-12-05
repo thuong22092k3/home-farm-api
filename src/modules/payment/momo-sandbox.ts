@@ -81,8 +81,11 @@ export async function createMomoCheckout(id: string, amount: number) {
       body: JSON.stringify({ ...payload, signature }),
       signal: AbortSignal.timeout(30_000),
     });
+    if (response.status === 403)
+      throw new BadGatewayException('MoMo Sandbox từ chối kết nối. Chọn VNPay demo hoặc thử lại sau.');
     result = await response.json();
   } catch (error) {
+    if (error instanceof BadGatewayException) throw error;
     if (error instanceof Error && error.name === 'TimeoutError') {
       logger.warn('MoMo create request timed out');
       throw new GatewayTimeoutException('MoMo sandbox checkout timed out');

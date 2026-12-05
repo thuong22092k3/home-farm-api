@@ -9,7 +9,7 @@ import { PlatformPostgres } from './platform-postgres.service.js';
 import { randomUUID } from 'node:crypto';
 import { hashPassword } from './auth/credentials.js';
 import { paginationKeys } from './pagination.js';
-import { ADMIN_PERMISSIONS, Entity, now } from './domain.js';
+import { ADMIN_PERMISSIONS, Entity, now, orderInventoryPlotIds } from './domain.js';
 
 export type Collection =
   | 'users'
@@ -297,11 +297,11 @@ export class PlatformStore {
         continue;
       const updatedAt = new Date(time).toISOString();
       Object.assign(order, { status: 'EXPIRED', updatedAt });
-      const plot = this.requireCollection('plots').find(
-        (item) => item.id === order.plotId,
-      );
-      if (plot?.status === 'RESERVED')
-        Object.assign(plot, { status: 'AVAILABLE', updatedAt });
+      const reservedIds = new Set(orderInventoryPlotIds(order));
+      for (const plot of this.requireCollection('plots')) {
+        if (reservedIds.has(plot.id) && plot.status === 'RESERVED')
+          Object.assign(plot, { status: 'AVAILABLE', updatedAt });
+      }
       for (const payment of this.requireCollection('payments')) {
         if (payment.orderId === order.id && payment.status === 'PENDING') {
           Object.assign(payment, { status: 'EXPIRED', updatedAt });

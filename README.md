@@ -281,6 +281,20 @@ dùng chung PostgreSQL.
 
 #### Chạy thử cả luồng trên Mac
 
+Đặt ba repo `home-farm`, `home-farm-portal` và `home-farm-api` cạnh nhau.
+Mở Terminal của VS Code trong bất kỳ repo nào rồi chạy:
+
+```bash
+make dev
+```
+
+Lệnh này mở web ở `localhost:3000`, portal ở `localhost:3001` và API ở
+`localhost:3003`. API dùng Neon theo `PLATFORM_POSTGRES_URL` hoặc cấu hình kết nối `homefarm-neon` đã dùng cho backup. Chọn cùng database và branch với biến `PLATFORM_POSTGRES_URL` của project API trên Vercel. Khi chạy chung DB, thao tác local cũng thay đổi dữ liệu online. Chạy `make dev DB=memory` để thử trên dữ liệu mẫu, tải ảnh cục bộ và bật YOLO nếu đã cài model và môi trường Python như bên dưới.
+Bấm Ctrl+C để dừng ba tiến trình. Nếu cần đổi cổng, truyền `WEB_PORT`,
+`PORTAL_PORT` hoặc `API_PORT` cho `make dev`.
+
+##### Cấu hình YOLO và chạy từng tiến trình
+
 Từ thư mục API, tạo môi trường Python và cài công cụ suy luận:
 
 ```bash

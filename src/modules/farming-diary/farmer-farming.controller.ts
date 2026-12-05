@@ -18,7 +18,7 @@ import { CurrentUser } from '../../platform/auth/current-user.decorator.js';
 import { PortalAuthGuard } from '../../platform/auth/portal-auth.guard.js';
 import { Roles } from '../../platform/auth/roles.decorator.js';
 import { RolesGuard } from '../../platform/auth/roles.guard.js';
-import type { Entity } from '../../platform/domain.js';
+import { type Entity, orderJournalPlotId } from '../../platform/domain.js';
 import { PlatformStore } from '../../platform/platform-store.service.js';
 
 import { FarmerScope } from '../farmer/farmer-scope.js';
@@ -59,7 +59,7 @@ export class FarmerFarmingController extends FarmerScope {
         throw new BadRequestException('Invalid order');
       const order = this.store.get('orders', body.orderId);
       if (
-        order.plotId !== body.plotId ||
+        orderJournalPlotId(order) !== body.plotId ||
         ![
           'CONFIRMED',
           'GROWING',
@@ -147,9 +147,12 @@ export class FarmerFarmingController extends FarmerScope {
   ) {
     const diary = this.journalDetail(id, farmer);
     const plot = this.store.get('plots', String(diary.plotId));
+    const sampleCrop = typeof diary.fruitSampleTreeId === 'string'
+      ? this.store.get('plots', diary.fruitSampleTreeId).cropType
+      : plot.cropType;
     const image = body.imageUrl ?? diary.fruitCountImageUrl;
     if (
-      !supportsFruitCount(plot.cropType) ||
+      !supportsFruitCount(sampleCrop) ||
       !isFruitImage(image) ||
       !['FRUITING', 'NEAR_HARVEST'].includes(String(diary.growthStage))
     )
@@ -197,7 +200,7 @@ export class FarmerFarmingController extends FarmerScope {
         'The analysis changed. Reload the diary and try again.',
       );
     const count = body.confirmedFruitCount;
-    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0)
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0 || count > 100_000)
       throw new BadRequestException('Count must be a non-negative integer');
     return updateDiaryAnalysis(this.store, id, {
       confirmedFruitCount: count,

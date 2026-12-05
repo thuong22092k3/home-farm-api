@@ -34,11 +34,12 @@ export class AuthController {
   async register(@Body() body: Record<string, unknown>) {
     this.store.requireFields(body, ['name', 'email', 'password']);
     const password = await hashPassword(this.password(body.password));
-    if (this.store.findOne('users', (user) => user.email === body.email))
+    const email = this.email(body.email);
+    if (this.store.findOne('users', (user) => this.sameEmail(user.email, email) && user.role === 'CUSTOMER'))
       throw new BadRequestException('Email already exists');
     const user = this.store.create('users', {
       name: body.name,
-      email: body.email,
+      email,
       password,
       phone: body.phone,
       role: 'CUSTOMER',
@@ -58,11 +59,12 @@ export class AuthController {
       'region',
     ]);
     const password = await hashPassword(this.password(body.password));
-    if (this.store.findOne('users', (user) => user.email === body.email))
+    const email = this.email(body.email);
+    if (this.store.findOne('users', (user) => this.sameEmail(user.email, email) && user.role === 'FARMER'))
       throw new BadRequestException('Email already exists');
     const farmer = this.store.create('users', {
       name: body.name,
-      email: body.email,
+      email,
       password,
       phone: body.phone,
       role: 'FARMER',
@@ -98,19 +100,25 @@ export class AuthController {
   async login(@Body() body: Record<string, unknown>) {
     this.store.requireFields(body, ['email', 'password']);
     const password = this.password(body.password);
-    const user = this.store.findOne(
-      'users',
-      (item) => item.email === body.email,
+    const email = this.email(body.email);
+    const role = body.role;
+    if (role !== undefined && !['CUSTOMER', 'FARMER', 'ADMIN'].includes(String(role)))
+      throw new BadRequestException('Invalid login role');
+    const candidates = this.store.list('users').filter((item) =>
+      this.sameEmail(item.email, email) &&
+      (role === undefined || item.role === role || (role === 'ADMIN' && item.role === 'SUPER_ADMIN')),
     );
-    if (
-      !user ||
-      typeof user.password !== 'string' ||
-      !(await verifyPassword(password, user.password))
-    )
-      throw new UnauthorizedException('Invalid credentials');
+    const matching: Array<{ user: Entity; hash: string }> = [];
+    for (const item of candidates) {
+      if (typeof item.password === 'string' && await verifyPassword(password, item.password))
+        matching.push({ user: item, hash: item.password });
+    }
+    if (matching.length !== 1)
+      throw new UnauthorizedException(matching.length ? 'Choose a login role' : 'Invalid credentials');
+    const [{ user, hash }] = matching;
     if (user.status !== 'ACTIVE')
       throw new UnauthorizedException('Account is not active');
-    if (!user.password.startsWith('scrypt$'))
+    if (!hash.startsWith('scrypt$'))
       this.store.update('users', user.id, {
         password: await hashPassword(password),
       });
@@ -150,6 +158,16 @@ export class AuthController {
   me(@CurrentUser() user: Entity) {
     const data = publicUser(user);
     return { ...data, ...this.response('profile-loaded', data) };
+  }
+
+  private email(value: unknown) {
+    if (typeof value !== 'string' || !value.trim() || value.length > 254)
+      throw new BadRequestException('Invalid email');
+    return value.trim().toLowerCase();
+  }
+
+  private sameEmail(value: unknown, email: string) {
+    return typeof value === 'string' && value.trim().toLowerCase() === email;
   }
 
   private password(value: unknown) {

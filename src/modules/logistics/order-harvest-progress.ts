@@ -7,5 +7,13 @@ export function withHarvestProgress(store: PlatformStore, order: Entity) {
     'harvests',
     (item) => item.id === order.harvestId && item.orderId === order.id,
   );
-  return harvest ? { ...order, handedOverAt: harvest.handedOverAt } : order;
+  return harvest ? {
+    ...order, handedOverAt: harvest.handedOverAt,
+    harvestActual: {
+      yieldKg: harvest.actualYieldKg,
+      fruitCount: harvest.actualFruitCount,
+      batchCount: Array.isArray(harvest.batches) ? harvest.batches.length : 1,
+      finalized: harvest.status !== 'IN_PROGRESS',
+    },
+  } : order;
 }

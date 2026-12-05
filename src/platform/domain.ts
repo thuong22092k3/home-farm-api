@@ -45,6 +45,16 @@ export type Entity = Record<string, unknown> & {
   updatedAt: string;
 };
 
+export function orderInventoryPlotIds(order: Entity): string[] {
+  return order.adoptionKind === 'TREE_GROUP' && Array.isArray(order.adoptedTreeIds)
+    ? order.adoptedTreeIds
+    : [String(order.plotId)];
+}
+
+export function orderJournalPlotId(order: Entity) {
+  return String(order.adoptionKind === 'TREE_GROUP' ? order.adoptionLotId : order.plotId);
+}
+
 export const now = () => new Date().toISOString();
 
 export const publicUser = (user: Entity) => {

@@ -76,6 +76,255 @@ describe('AppController (e2e)', () => {
     await api.get('/api/v1/farmer-wallet/user-farmer').set('Authorization', bearer(otherFarmer.id)).expect(403);
   });
 
+  it('prevents overlapping lot and tree reservations and reprices a pending order', async () => {
+    const store = app.get(PlatformStore);
+    const farmId = store.list('farms')[0].id;
+    const addPlot = (kind: 'LOT' | 'TREE', parentPlotId?: string) =>
+      store.create('plots', { farmId, kind, parentPlotId, status: 'AVAILABLE', price: 100_000 });
+    const api = request(app.getHttpServer());
+    const reserve = (plotId: string) => api.post('/api/v1/orders')
+      .set('Authorization', bearer('user-customer'))
+      .send({ plotId, planId: 'plan-seasonal', fulfillmentMethod: 'FARM_PICKUP' });
+    const lot = addPlot('LOT');
+    const tree = addPlot('TREE', lot.id);
+    const order = await reserve(tree.id).expect(201);
+    await reserve(lot.id).expect(400);
+    const map = await api.get(`/api/v1/farms/${farmId}/map`).expect(200);
+    expect(map.body.plots).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: lot.id, available: false }),
+      expect.objectContaining({ id: tree.id, available: false, parentPlotId: lot.id }),
+    ]));
+    const updated = await api.patch(`/api/v1/orders/${order.body.id}/plan`)
+      .set('Authorization', bearer('user-customer'))
+      .send({ planId: 'plan-guaranteed' }).expect(200);
+    expect(updated.body).toMatchObject({ planId: 'plan-guaranteed', total: 125_000 });
+    const secondLot = addPlot('LOT');
+    const secondTree = addPlot('TREE', secondLot.id);
+    await reserve(secondLot.id).expect(201);
+    await reserve(secondTree.id).expect(400);
+  });
+
+  it('resolves accounts sharing an email by the requested login role', async () => {
+    const store = app.get(PlatformStore);
+    const email = 'same@example.com';
+    const creds = { email, password: 'Shared-Test-Password-15' };
+    const customer = store.create('users', { ...creds, status: 'ACTIVE', role: 'CUSTOMER' });
+    const farmer = store.create('users', { ...creds, status: 'ACTIVE', role: 'FARMER' });
+    const login = (role?: string) => request(app.getHttpServer())
+      .post('/api/v1/auth/login').send({ ...creds, role });
+    await login().expect(401);
+    const customerLogin = await login('CUSTOMER').expect(200);
+    expect(customerLogin.body.data.user.id).toBe(customer.id);
+    const farmerLogin = await login('FARMER').expect(200);
+    expect(farmerLogin.body.data.user.id).toBe(farmer.id);
+  });
+
+  it('scopes map positions to their lot and keeps an incomplete lot out of checkout', async () => {
+    const store = app.get(PlatformStore);
+    const api = request(app.getHttpServer());
+    const farmId = 'farm-lamdong';
+    const lot = store.create('plots', { farmId, kind: 'LOT', status: 'AVAILABLE', price: 100_000, mapRow: 1, mapColumn: 1 });
+    const otherLot = store.create('plots', { farmId, kind: 'LOT', status: 'AVAILABLE', price: 100_000, mapRow: 1, mapColumn: 2 });
+    const createTree = (parentPlotId: string) => api.post('/api/v1/farmer/plots')
+      .set('Authorization', bearer('user-farmer'))
+      .send({ farmId, parentPlotId, kind: 'TREE', name: 'A-01', cropType: 'Bưởi', season: 'Đông Xuân', price: 50_000, mapRow: 1, mapColumn: 1 });
+    const tree = await createTree(lot.id).expect(201);
+    await createTree(lot.id).expect(400);
+    await createTree(otherLot.id).expect(201);
+    const map = () => api.get(`/api/v1/farms/${farmId}/map`).expect(200);
+    expect((await map()).body.plots).toContainEqual(expect.objectContaining({ id: lot.id, available: false, mapRow: 1, mapColumn: 1 }));
+    await api.patch(`/api/v1/admin/approvals/${tree.body.approval.id}/decision`)
+      .set('Authorization', bearer('user-admin')).send({ decision: 'APPROVED' }).expect(200);
+    expect((await map()).body.plots).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: lot.id, available: true }),
+      expect.objectContaining({ id: tree.body.plot.id, parentPlotId: lot.id, mapRow: 1, mapColumn: 1 }),
+    ]));
+  });
+
+  it('saves farm and lot sketches and generates tree rows once per request', async () => {
+    const api = request(app.getHttpServer());
+    const farmer = bearer('user-farmer');
+    const outline = [[5, 5], [95, 5], [95, 95], [5, 95]];
+    const farm = await api.post('/api/v1/farmer/farms').set('Authorization', farmer)
+      .send({ name: 'Vườn thử', region: 'Lâm Đồng', mapOutline: outline }).expect(201);
+    const farmId = farm.body.id;
+    const lotOutline = [[10, 10], [45, 10], [30, 45], [10, 35]];
+    const lot = await api.post('/api/v1/farmer/plots').set('Authorization', farmer)
+      .send({ farmId, kind: 'LOT', cropType: 'Bưởi', season: 'Đông Xuân', price: 500_000, mapOutline: lotOutline })
+      .expect(201);
+    const lotId = lot.body.plot.id;
+    const payload = { count: 5, columns: 3, prefix: 'A', price: 100_000, requestId: 'tree-grid-test-123456' };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await api.post(`/api/v1/farmer/plots/${lotId}/tree-grid`).set('Authorization', farmer)
+        .send(payload).expect(201);
+      expect(result.body.count).toBe(5);
+    }
+    const trees = await api.get(`/api/v1/farmer/plots?parentPlotId=${lotId}`).set('Authorization', farmer).expect(200);
+    expect(trees.body.data).toHaveLength(5);
+    expect(trees.body.data).toContainEqual(expect.objectContaining({ name: 'A-05', mapRow: 2, mapColumn: 2, status: 'PENDING_APPROVAL' }));
+    await api.patch(`/api/v1/admin/approvals/${lot.body.approval.id}/decision`)
+      .set('Authorization', bearer('user-admin')).send({ decision: 'APPROVED' }).expect(200);
+    const createStandalone = (mapPin: [number, number]) =>
+      api.post('/api/v1/farmer/plots').set('Authorization', farmer)
+        .send({ farmId, kind: 'TREE', cropType: 'Bưởi', season: 'Đông Xuân', price: 100_000, mapPin });
+    await createStandalone([20, 20]).expect(400);
+    const standalone = await createStandalone([80, 80]).expect(201);
+    await api.patch(`/api/v1/admin/approvals/${standalone.body.approval.id}/decision`)
+      .set('Authorization', bearer('user-admin')).send({ decision: 'APPROVED' }).expect(200);
+    const map = await api.get(`/api/v1/farms/${farmId}/map`).expect(200);
+    expect(map.body.farm.mapOutline).toEqual(outline);
+    expect(map.body.plots).toContainEqual(expect.objectContaining({ id: lotId, mapOutline: lotOutline, available: false }));
+    expect(map.body.plots).toContainEqual(expect.objectContaining({
+      id: standalone.body.plot.id, mapPin: [80, 80], parentPlotId: null, available: true,
+    }));
+  });
+
+  it('edits and removes sketch drafts without publishing them before submission', async () => {
+    const api = request(app.getHttpServer());
+    const farmer = bearer('user-farmer');
+    const route = '/api/v1/farmer/farms/farm-lamdong/sketch/items';
+    const first = await api.post(route).set('Authorization', farmer)
+      .send({ kind: 'TREE', mapPin: [10, 10], requestId: 'farmer-sketch-draft-1' }).expect(201);
+    const url = `/api/v1/farmer/plots/${first.body.id}`;
+    await api.get(`/api/v1/plots/${first.body.id}`).expect(404);
+    const moved = await api.patch(`${url}/sketch`).set('Authorization', farmer)
+      .send({ mapPin: [20, 20] }).expect(200);
+    expect(moved.body).toMatchObject({ mapPin: [20, 20], status: 'SKETCH_DRAFT' });
+    const submitted = await api.patch(url).set('Authorization', farmer)
+      .send({ cropType: 'Na', season: 'Đông Xuân', price: 100_000 }).expect(200);
+    expect(submitted.body.status).toBe('PENDING_APPROVAL');
+    await api.patch(`${url}/sketch/remove`).set('Authorization', farmer).expect(200);
+    const second = await api.post(route).set('Authorization', farmer)
+      .send({ kind: 'TREE', mapPin: [20, 20], requestId: 'farmer-sketch-draft-2' }).expect(201);
+    await api.patch(`/api/v1/farmer/plots/${second.body.id}/sketch/remove`).set('Authorization', farmer).expect(200);
+    const items = await api.get('/api/v1/farmer/plots?includeSketch=true').set('Authorization', farmer).expect(200);
+    expect(items.body.data).not.toContainEqual(expect.objectContaining({ id: second.body.id }));
+    const lot = await api.post(route).set('Authorization', farmer)
+      .send({ kind: 'LOT', mapOutline: [[2, 2], [15, 2], [7, 15]], requestId: 'farmer-sketch-draft-3' }).expect(201);
+    const lotUrl = `/api/v1/farmer/plots/${lot.body.id}`;
+    await api.post(`${lotUrl}/tree-grid`).set('Authorization', farmer)
+      .send({ draft: true, count: 3, columns: 2, prefix: 'A', requestId: 'farmer-sketch-tree-grid' }).expect(201);
+    const childrenUrl = `/api/v1/farmer/plots?includeSketch=true&parentPlotId=${lot.body.id}`;
+    const children = await api.get(childrenUrl).set('Authorization', farmer).expect(200);
+    expect(children.body.data).toHaveLength(3);
+    expect(children.body.data[0]).toMatchObject({ status: 'SKETCH_DRAFT', mapRow: 1 });
+    await api.patch(`${lotUrl}/sketch/remove`).set('Authorization', farmer).expect(200);
+    const removed = await api.get(childrenUrl).set('Authorization', farmer).expect(200);
+    expect(removed.body.data).toEqual([]);
+  });
+
+  it('creates and expands a lot from its total tree count', async () => {
+    const api = request(app.getHttpServer());
+    const farmer = bearer('user-farmer');
+    const farmId = 'farm-lamdong';
+    const created = await api.post('/api/v1/farmer/plots').set('Authorization', farmer)
+      .send({ farmId, kind: 'LOT', name: 'Lô test', cropType: 'Xoài', season: 'Đông Xuân', price: 300_000, treeCount: 3 })
+      .expect(201);
+    const id = created.body.plot.id;
+    const url = `/api/v1/farmer/plots/${id}`;
+    const map = () => api.get(`/api/v1/farms/${farmId}/map`).expect(200);
+    const visible = async () => (await map()).body.plots.filter((plot: { parentPlotId?: string }) => plot.parentPlotId === id);
+    expect(await visible()).toHaveLength(0);
+    await api.patch(`/api/v1/admin/approvals/${created.body.approval.id}/decision`)
+      .set('Authorization', bearer('user-admin')).send({ decision: 'APPROVED' }).expect(200);
+    const initial = await visible();
+    expect(initial).toHaveLength(3);
+    expect(initial.every((tree: { available: boolean }) => tree.available)).toBe(true);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await api.patch(url).set('Authorization', farmer).send({ treeCount: 5 }).expect(200);
+      expect(result.body.treeCount).toBe(5);
+    }
+    const expanded = await visible();
+    expect(expanded).toHaveLength(5);
+    expect(expanded).toEqual(expect.arrayContaining(initial));
+    await api.patch(url).set('Authorization', farmer).send({ treeCount: 4 }).expect(400);
+    await api.get(url).set('Authorization', farmer).expect(200).expect(({ body }) => {
+      expect(body.treeCount).toBe(5);
+    });
+  });
+
+  it('publishes a lot sample estimate separately from the finalized actual harvest', async () => {
+    const store = app.get(PlatformStore);
+    const lot = store.create('plots', { farmId: 'farm-lamdong', kind: 'LOT', status: 'ADOPTED', cropType: 'Bưởi' });
+    const trees = Array.from({ length: 12 }, () =>
+      store.create('plots', { farmId: 'farm-lamdong', kind: 'TREE', parentPlotId: lot.id, status: 'AVAILABLE' }));
+    const order = store.create('orders', {
+      plotId: lot.id, customerId: 'user-customer', status: 'CONFIRMED', adoptionKind: 'LOT',
+      adoptedTreeIds: trees.map((tree) => tree.id),
+    });
+    const api = request(app.getHttpServer());
+    const farmer = bearer('user-farmer');
+    const journal = {
+      plotId: lot.id, orderId: order.id, activityType: 'OTHER', growthStage: 'FRUITING',
+      fruitObservations: [8, 10, 6].map((count, index) => ({ treeId: trees[index].id, count })),
+      representativeSample: true,
+    };
+    const addJournal = () => api.post('/api/v1/farmer/journal').set('Authorization', farmer);
+    await addJournal().send({ ...journal, fruitObservations: [journal.fruitObservations[0], journal.fruitObservations[0]] }).expect(400);
+    await addJournal().send(journal).expect(201);
+    const timeline = await api.get(`/api/v1/plots/${lot.id}/timeline`).expect(200);
+    expect(timeline.body.diaries[0].fruitObservation).toEqual({
+      observedFruitCount: 24, sampledTreeCount: 3, totalTreeCount: 12, estimatedLotFruitCount: 96,
+    });
+    expect(timeline.body.diaries[0].fruitObservations).toBeUndefined();
+    const first = { orderId: order.id, batchId: 'lot-harvest-example-one', actualFruitCount: 42, actualYieldKg: 18, finalize: false };
+    const harvest = () => api.post('/api/v1/farmer/harvests').set('Authorization', farmer);
+    await harvest().send(first).expect(201);
+    await harvest().send(first).expect(201);
+    const readOrder = () => api.get(`/api/v1/orders/${order.id}`).set('Authorization', bearer('user-customer')).expect(200);
+    expect((await readOrder()).body).toMatchObject({
+      status: 'CONFIRMED', harvestActual: { fruitCount: 42, yieldKg: 18, batchCount: 1, finalized: false },
+    });
+    await harvest().send({ ...first, batchId: 'lot-harvest-example-two', actualFruitCount: 39, actualYieldKg: 16, finalize: true }).expect(201);
+    expect((await readOrder()).body).toMatchObject({
+      status: 'HARVESTED', harvestActual: { fruitCount: 81, yieldKg: 34, batchCount: 2, finalized: true },
+    });
+  });
+
+  it('orders trees from different lots in one farm and scopes journal and harvest to those trees', async () => {
+    const store = app.get(PlatformStore);
+    const farmId = 'farm-lamdong';
+    const lot = store.create('plots', { farmId, kind: 'LOT', status: 'AVAILABLE', price: 1_000_000 });
+    const otherLot = store.create('plots', { farmId, kind: 'LOT', status: 'AVAILABLE', price: 1_000_000 });
+    const trees = Array.from({ length: 5 }, (_, index) =>
+      store.create('plots', { farmId, kind: 'TREE', parentPlotId: index % 2 ? otherLot.id : lot.id, status: 'AVAILABLE', price: 100_000 }));
+    const foreignLot = store.create('plots', { farmId: 'other-farm', kind: 'LOT', status: 'AVAILABLE' });
+    const foreignTree = store.create('plots', { farmId: 'other-farm', parentPlotId: foreignLot.id, kind: 'TREE', status: 'AVAILABLE' });
+    const treeIds = trees.slice(0, 3).map((tree) => tree.id);
+    const api = request(app.getHttpServer());
+    const customer = bearer('user-customer');
+    const farmer = bearer('user-farmer');
+    const reserve = (plotId: string, treeIds?: string[]) => api.post('/api/v1/orders')
+      .set('Authorization', customer).send({ plotId, treeIds, planId: 'plan-seasonal', fulfillmentMethod: 'FARM_PICKUP' });
+    await reserve(lot.id, [treeIds[0], foreignTree.id]).expect(400);
+    const initial = await reserve(lot.id, treeIds).expect(201);
+    expect(initial.body).toMatchObject({ adoptionKind: 'TREE_GROUP', adoptionLotId: lot.id, adoptionLotIds: [lot.id, otherLot.id], adoptedTreeIds: treeIds, total: 300_000 });
+    expect(store.get('plots', lot.id).status).toBe('AVAILABLE');
+    await reserve(lot.id).expect(400);
+    await reserve(trees[1].id).expect(400);
+    await reserve(trees[3].id).expect(201);
+    await api.patch(`/api/v1/orders/${initial.body.id}/cancel`).set('Authorization', customer).expect(200);
+    for (const id of treeIds) expect(store.get('plots', id).status).toBe('AVAILABLE');
+    const second = await reserve(lot.id, treeIds).expect(201);
+    const orderId = second.body.id;
+    store.update('orders', orderId, { status: 'PAID' });
+    await api.patch(`/api/v1/farmer/orders/${orderId}/confirm`).set('Authorization', farmer).expect(200);
+    for (const id of treeIds) expect(store.get('plots', id).status).toBe('ADOPTED');
+    const journal = (treeId: string) => api.post('/api/v1/farmer/journal').set('Authorization', farmer)
+      .send({ plotId: lot.id, orderId, activityType: 'OTHER', growthStage: 'FRUITING', fruitObservations: [{ treeId, count: 8 }] });
+    await journal(trees[3].id).expect(400);
+    await journal(treeIds[1]).expect(201);
+    expect((await api.get(`/api/v1/plots/${lot.id}/timeline`).expect(200)).body.diaries).toEqual([]);
+    const timeline = await api.get(`/api/v1/orders/${orderId}/timeline`).set('Authorization', customer).expect(200);
+    expect(timeline.body.diaries[0].fruitObservation).toMatchObject({ scope: 'TREE_GROUP', totalTreeCount: 3, sampledTreeCount: 1 });
+    const anotherCustomer = store.create('users', { role: 'CUSTOMER', status: 'ACTIVE' });
+    await api.get(`/api/v1/orders/${orderId}/timeline`).set('Authorization', bearer(anotherCustomer.id)).expect(404);
+    const harvest = (treeId: string) => api.post('/api/v1/farmer/harvests').set('Authorization', farmer)
+      .send({ orderId, batchId: 'three-tree-harvest-01', actualYieldKg: 999, actualFruitCount: 999, treeHarvests: [{ treeId, fruitCount: 8, yieldKg: 2 }] });
+    await harvest(trees[3].id).expect(400);
+    expect((await harvest(treeIds[1]).expect(201)).body).toMatchObject({ actualFruitCount: 8, actualYieldKg: 2 });
+  });
+
   it('queues fruit analysis, limits review to the farmer, and publishes only the reviewed count', async () => {
     vi.stubEnv('FRUIT_COUNT_MEDIA_ORIGIN', 'http://localhost:3001');
     const analysis = vi.spyOn(fruitCounting, 'countDiaryFruit');

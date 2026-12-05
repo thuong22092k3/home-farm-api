@@ -207,6 +207,9 @@ export class AdminPortalController {
     const farm = resource && type === 'PLOT'
       ? this.store.findOne('farms', (item) => item.id === resource.farmId)
       : undefined;
+    const parent = resource?.parentPlotId && type === 'PLOT'
+      ? this.store.findOne('plots', (item) => item.id === resource.parentPlotId && item.farmId === resource.farmId)
+      : undefined;
     const partner = type === 'PARTNER' || type === 'FARMER_REGISTRATION'
       ? resource
       : farm?.partnerId
@@ -220,7 +223,7 @@ export class AdminPortalController {
     const submitter = this.store.findOne('users', (item) => item.id === approval.submittedBy);
     return {
       ...approval,
-      subject: resource ? resource.cropType ?? resource.name ?? resource.title : undefined,
+      subject: resource ? resource.name ?? resource.cropType ?? resource.title : undefined,
       submitterName: submitter?.name,
       resource: resource ? {
         kind: resource.kind,
@@ -228,6 +231,7 @@ export class AdminPortalController {
         address: farm?.address ?? partner?.address ?? resource.address,
         ownerName: owner?.name,
         farmName: farm?.name ?? partner?.name,
+        parentLotName: parent?.name ?? parent?.cropType,
         season: resource.season,
         price: resource.price,
         expectedHarvestAt: resource.expectedHarvestAt,
@@ -259,8 +263,19 @@ export class AdminPortalController {
   ) {
     if (!['APPROVED', 'REJECTED'].includes(String(body.decision)))
       throw new BadRequestException('Quyết định phê duyệt không hợp lệ.');
-    if (this.store.get('approvals', id).status !== 'PENDING')
+    const pending = this.store.get('approvals', id);
+    if (pending.status !== 'PENDING')
       throw new BadRequestException('Hồ sơ này đã được xử lý.');
+    if (pending.type === 'PLOT') {
+      const plot = this.store.get('plots', String(pending.resourceId));
+      if (plot.status !== 'PENDING_APPROVAL')
+        throw new BadRequestException('Cây hoặc lô hiện không chờ duyệt.');
+      if (body.decision === 'APPROVED' && plot.parentPlotId) {
+        const lot = this.store.findOne('plots', (item) => item.id === plot.parentPlotId &&
+          item.farmId === plot.farmId && item.kind === 'LOT' && item.status === 'AVAILABLE');
+        if (!lot) throw new BadRequestException('Lô chứa cây phải đang mở nhận nuôi.');
+      }
+    }
     const approval = this.store.update('approvals', id, {
       status: body.decision,
       decisionNote: body.note,
@@ -559,6 +574,12 @@ export class AdminPortalController {
       const resource = this.store.update(collection, approval.resourceId, {
         status: collection === 'plots' && status === 'ACTIVE' ? 'AVAILABLE' : status,
       });
+      if (collection === 'plots' && resource.kind === 'LOT') {
+        for (const child of this.store.list('plots', { parentPlotId: resource.id, status: 'PENDING_APPROVAL' })) {
+          if (child.managedByLotCount === true)
+            this.store.update('plots', child.id, { status: resource.status });
+        }
+      }
       if (collection === 'partners' && status === 'ACTIVE' && resource.ownerId &&
           !this.store.findOne('farms', (farm) => farm.partnerId === resource.id)) {
         this.store.create('farms', {

@@ -1,8 +1,9 @@
 import { emit } from '../../platform/events/domain-events.js';
-import { saveDiary } from './save-diary.js';
+import { fruitObservationSummary, saveDiary } from './save-diary.js';
 import { Paginated } from '../../platform/pagination.js';
 import {
   BadRequestException,
+  NotFoundException,
   Body,
   UseGuards,
   Controller,
@@ -19,7 +20,7 @@ import { CurrentUser } from '../../platform/auth/current-user.decorator.js';
 import { PortalAuthGuard } from '../../platform/auth/portal-auth.guard.js';
 import { RolesGuard } from '../../platform/auth/roles.guard.js';
 import { Roles } from '../../platform/auth/roles.decorator.js';
-import type { Entity } from '../../platform/domain.js';
+import { type Entity, orderJournalPlotId } from '../../platform/domain.js';
 
 function customerDiary(entry: Entity) {
   const {
@@ -34,11 +35,18 @@ function customerDiary(entry: Entity) {
     confirmedFruitCount,
     model,
     validatedAt,
+    fruitObservations,
+    fruitSampleTotal,
+    fruitSampleTreeId,
+    representativeSample,
+    orderTreeGroup,
     ...diary
   } = entry;
+  const observation = fruitObservationSummary(entry);
+  const published = observation ? { ...diary, fruitObservation: observation } : diary;
   return typeof confirmedFruitCount === 'number'
-    ? { ...diary, confirmedFruitCount, fruitCountImageUrl, validatedAt }
-    : diary;
+    ? { ...published, confirmedFruitCount, fruitCountImageUrl, validatedAt }
+    : published;
 }
 
 @Controller()
@@ -74,13 +82,28 @@ export class FarmingDiaryController extends FarmerScope {
   @Get('diaries')
   @Paginated('farming-diary.diaries')
   list(@Query() query: Record<string, string>) {
-    return this.store.list('diaries', query).map(customerDiary);
+    return this.store.list('diaries', query).filter((entry) => entry.orderTreeGroup !== true).map(customerDiary);
   }
   @Get('plots/:plotId/timeline')
   timeline(@Param('plotId') plotId: string) {
     return {
       plot: this.store.get('plots', plotId),
-      diaries: this.store.list('diaries', { plotId }).map(customerDiary),
+      diaries: this.store.list('diaries', { plotId }).filter((entry) => entry.orderTreeGroup !== true).map(customerDiary),
+      iotReadings: this.store.list('iotReadings', { plotId }),
+    };
+  }
+  @Get('orders/:id/timeline')
+  @UseGuards(PortalAuthGuard, RolesGuard)
+  @Roles('CUSTOMER')
+  orderTimeline(@Param('id') id: string, @CurrentUser() customer: Entity) {
+    const order = this.store.get('orders', id);
+    if (order.customerId !== customer.id || order.adoptionKind !== 'TREE_GROUP' ||
+        !['CONFIRMED', 'GROWING', 'READY_TO_HARVEST', 'HARVESTED', 'FULFILLING', 'SHIPPING', 'COMPLETED'].includes(String(order.status)))
+      throw new NotFoundException('Không tìm thấy nhật ký đơn hàng.');
+    const plotId = orderJournalPlotId(order);
+    return {
+      plot: this.store.get('plots', plotId),
+      diaries: this.store.list('diaries', { plotId, orderId: id }).map(customerDiary),
       iotReadings: this.store.list('iotReadings', { plotId }),
     };
   }

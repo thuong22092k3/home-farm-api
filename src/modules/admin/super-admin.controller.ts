@@ -48,13 +48,14 @@ export class SuperAdminController {
     if (typeof body.password !== 'string' || !body.password.length || body.password.length > 1024)
       throw new BadRequestException('Invalid password');
     const password = await hashPassword(body.password);
-    if (this.store.findOne('users', (user) => user.email === body.email)) {
+    const email = String(body.email).trim().toLowerCase();
+    if (this.store.findOne('users', (user) => ['ADMIN', 'SUPER_ADMIN'].includes(String(user.role)) && String(user.email).trim().toLowerCase() === email)) {
       throw new BadRequestException('Email already exists');
     }
     const permissions = this.validatePermissions(body.permissions);
     const admin = this.store.create('users', {
       name: body.name,
-      email: body.email,
+      email,
       password,
       phone: body.phone,
       role: 'ADMIN',
