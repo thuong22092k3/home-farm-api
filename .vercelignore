@@ -5,7 +5,8 @@ dist
 coverage
 output
 docs
-deploy
+deploy/k8s
+deploy/local
 database
 scripts
 test

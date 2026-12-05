@@ -39,7 +39,7 @@
 | ONNX | `HOMEFARM_MEDIA_BUCKET=homefarm-demo`, `HOMEFARM_MEDIA_REGION=<Region của bucket>`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `FRUIT_COUNT_INFERENCE_SECRET` |
 | Farmer Portal và trang khách | Dùng API production. Tải lại bản deploy Farmer Portal sau khi API đã có endpoint ký tải ảnh. |
 
-Dùng cùng một secret ngẫu nhiên cho API và ONNX. Dùng IAM credentials riêng của từng project. Nếu dùng thông tin xác thực tạm thời, thêm `AWS_SESSION_TOKEN`. Chỉ đặt credentials ở phần cấu hình phía máy chủ. Tạo project ONNX từ repo API, đặt **Root Directory** là `deploy/fruit-inference`, **Framework Preset** là **Other**, để Vercel nhận diện hàm Python. Đảm bảo Home Farm API gọi được URL production của hàm qua Vercel Deployment Protection, nếu project bật tính năng đó.
+Dùng cùng một secret ngẫu nhiên cho API và ONNX. Dùng IAM credentials riêng của từng project. Nếu dùng thông tin xác thực tạm thời, thêm `AWS_SESSION_TOKEN`. Chỉ đặt credentials ở phần cấu hình phía máy chủ. Tạo project ONNX từ repo API, đặt **Root Directory** là `deploy/fruit-inference`, **Framework Preset** là **Flask** (hoặc để Vercel tự nhận diện). Sau khi cập nhật mã nguồn trên Git, chọn bản deploy từ commit mới. Đảm bảo Home Farm API gọi được URL production của hàm qua Vercel Deployment Protection, nếu project bật tính năng đó.
 
 Farmer Portal tải ảnh thẳng lên S3 bằng POST được Home Farm API ký qua phiên farmer. Giới hạn mỗi ảnh là 5 MB. Ai có URL ảnh đều mở được, kể cả ảnh nhật ký. Khách có quyền xem nhật ký nhận nuôi sẽ thấy kết quả sau khi farmer xác nhận số quả nhìn thấy. Phạm vi nhận diện hiện là cây có múi và ảnh JPEG, PNG hoặc WebP. Dự đoán đếm quả trong ảnh, còn số thu hoạch thực tế cập nhật riêng.
 
