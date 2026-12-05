@@ -450,11 +450,23 @@ export class CommerceController {
     return message;
   }
 
+  @Get('orders/:id/claim')
+  @UseGuards(PortalAuthGuard)
+  claims(@Param('id') id: string, @CurrentUser() actor: Entity) {
+    const order = this.store.get('orders', id);
+    if (order.customerId !== actor.id)
+      throw new ForbiddenException('Đơn hàng không thuộc tài khoản của bạn.');
+    return this.store.list('supportTickets')
+      .filter((ticket) => ticket.orderId === id && ticket.requesterId === actor.id && ticket.category === 'HARVEST_CLAIM')
+      .map(({ id, description, status, createdAt, updatedAt, resolution, claimPhoto }) =>
+        ({ id, description, status, createdAt, updatedAt, resolution, hasPhoto: Boolean(claimPhoto) }));
+  }
+
   @Post('orders/:id/claim')
   @UseGuards(PortalAuthGuard)
   claim(
     @Param('id') id: string,
-    @Body('content') content: unknown,
+    @Body() body: Record<string, unknown>,
     @CurrentUser() actor: Entity,
   ) {
     const order = this.store.get('orders', id);
@@ -466,7 +478,8 @@ export class CommerceController {
       throw new BadRequestException(
         'Đơn hàng chưa đến giai đoạn thu hoạch hoặc giao nhận.',
       );
-    const description = this.requestContent(content);
+    const description = this.requestContent(body.content);
+    const photo = this.claimPhoto(body.photo);
     const existing = this.store.findOne(
       'supportTickets',
       (ticket) =>
@@ -474,19 +487,38 @@ export class CommerceController {
         ticket.requesterId === actor.id &&
         ticket.category === 'HARVEST_CLAIM' &&
         ticket.description === description &&
-        ticket.status === 'OPEN',
+        ticket.claimPhoto === photo &&
+        ['OPEN', 'IN_PROGRESS'].includes(String(ticket.status)),
     );
-    if (existing) return existing;
-    return this.store.create('supportTickets', {
+    if (existing) return { id: existing.id, status: existing.status };
+    const ticket = this.store.create('supportTickets', {
       subject: 'Báo vấn đề giao nhận · #' + id.slice(0, 8).toUpperCase(),
       orderId: id,
       requesterId: actor.id,
       description,
+      ...(photo ? { claimPhoto: photo } : {}),
       status: 'OPEN',
       priority: 'NORMAL',
       category: 'HARVEST_CLAIM',
       createdBy: actor.id,
     });
+    return { id: ticket.id, status: ticket.status };
+  }
+
+  private claimPhoto(value: unknown) {
+    if (value === undefined) return;
+    const prefix = 'data:image/jpeg;base64,';
+    const maxBytes = 55 * 1024;
+    if (typeof value !== 'string' || !value.startsWith(prefix) ||
+        value.length > prefix.length + 4 * Math.ceil(maxBytes / 3))
+      throw new BadRequestException('Ảnh khiếu nại phải là JPEG, tối đa 55 KB sau khi nén.');
+    const encoded = value.slice(prefix.length);
+    const image = Buffer.from(encoded, 'base64');
+    if (image.length < 5 || image.length > maxBytes || image.toString('base64') !== encoded ||
+        image[0] !== 0xff || image[1] !== 0xd8 || image[2] !== 0xff ||
+        image[image.length - 2] !== 0xff || image[image.length - 1] !== 0xd9)
+      throw new BadRequestException('Ảnh khiếu nại không hợp lệ.');
+    return value;
   }
 
   private farmerOwnsOrder(order: Entity, farmerId: string) {
@@ -562,7 +594,7 @@ export class CommerceController {
       !(actor.role === 'FARMER' && this.farmerOwnsOrder(order, actor.id)))
       throw new ForbiddenException('Access to this order is denied');
     if (
-      ['HARVESTED', 'COMPLETED', 'EXPIRED', 'CANCELLED'].includes(
+      ['HARVESTED', 'COMPLETED', 'EXPIRED', 'CANCELLED', 'REFUNDED'].includes(
         String(order.status),
       )
     )

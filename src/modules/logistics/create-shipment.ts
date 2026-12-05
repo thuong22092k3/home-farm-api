@@ -7,6 +7,8 @@ export function createShipment(
   order: Entity,
   body: Record<string, unknown>,
 ) {
+  if (order.refundBlockingPaymentId || order.status === 'REFUNDED')
+    throw new BadRequestException('Đơn đang hoàn tiền hoặc đã được hoàn tiền.');
   const harvest = store.get('harvests', String(order.harvestId));
   if (harvest.status !== 'QA_PASSED')
     throw new BadRequestException('Harvest must pass QA before fulfillment');

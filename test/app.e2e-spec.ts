@@ -560,9 +560,33 @@ describe('AppController (e2e)', () => {
 
     await request(app.getHttpServer()).post(`${orderUrl}/claim`)
       .set('Authorization', bearer('user-farmer')).send({ content: 'Hàng bị dập' }).expect(403);
-    const claim = await request(app.getHttpServer()).post(`${orderUrl}/claim`)
-      .set('Authorization', bearer('user-customer')).send({ content: 'Hàng bị dập' }).expect(201);
-    expect(claim.body.status).toBe('OPEN');
+    const photo = 'data:image/jpeg;base64,' + Buffer.from([255, 216, 255, 224, 255, 217]).toString('base64');
+    const claimRequest = () => request(app.getHttpServer()).post(`${orderUrl}/claim`)
+      .set('Authorization', bearer('user-customer'));
+    await claimRequest().send({ content: 'Hàng bị dập', photo: 'data:image/svg+xml;base64,PHN2Zz4=' }).expect(400);
+    const claim = await claimRequest().send({ content: 'Hàng bị dập', photo }).expect(201);
+    expect(claim.body).toMatchObject({ status: 'OPEN' });
+    expect(claim.body).not.toHaveProperty('claimPhoto');
+    expect((await claimRequest().send({ content: 'Hàng bị dập', photo }).expect(201)).body.id).toBe(claim.body.id);
+
+    const ticketUrl = `/api/v1/admin/support/${claim.body.id}`;
+    await request(app.getHttpServer()).get(ticketUrl)
+      .set('Authorization', bearer('user-customer')).expect(403);
+    await request(app.getHttpServer()).get(ticketUrl)
+      .set('Authorization', bearer('user-admin')).expect(200)
+      .expect((response) => expect(response.body.claimPhoto).toBe(photo));
+    await request(app.getHttpServer()).patch(ticketUrl)
+      .set('Authorization', bearer('user-admin')).send({ status: 'IN_PROGRESS', resolution: 'Đang kiểm tra ảnh.' })
+      .expect(200);
+
+    await request(app.getHttpServer()).get(`${orderUrl}/claim`)
+      .set('Authorization', bearer('user-farmer')).expect(403);
+    const claims = await request(app.getHttpServer()).get(`${orderUrl}/claim`)
+      .set('Authorization', bearer('user-customer')).expect(200);
+    expect(claims.body).toEqual([expect.objectContaining({
+      id: claim.body.id, hasPhoto: true, status: 'IN_PROGRESS', resolution: 'Đang kiểm tra ảnh.',
+    })]);
+    expect(claims.body[0]).not.toHaveProperty('claimPhoto');
 
     const conversationUrl = `${orderUrl}/conversation`;
     await request(app.getHttpServer()).post(conversationUrl)
@@ -820,6 +844,76 @@ describe('AppController (e2e)', () => {
     } finally {
       clock?.mockRestore();
     }
+  });
+
+  it('reconciles a MoMo refund after a timeout without creating a second refund', async () => {
+    vi.stubEnv('MOMO_PARTNER_CODE', 'HOMEFARM_TEST');
+    vi.stubEnv('MOMO_ACCESS_KEY', 'test-access');
+    vi.stubEnv('MOMO_SECRET_KEY', 'test-secret');
+    const store = app.get(PlatformStore);
+    const order = store.create('orders', { customerId: 'user-customer', status: 'CANCELLED' });
+    const payment = store.create('payments', {
+      orderId: order.id, amount: 150_000, mode: 'MOMO_SANDBOX', provider: 'MOMO',
+      status: 'SUCCEEDED', providerReference: 12345,
+    });
+    const http = request(app.getHttpServer());
+    const path = `/api/v1/payments/${payment.id}/refund`;
+    const admin = bearer('user-admin');
+    await http.post(path).set('Authorization', bearer('user-customer')).send({ reason: 'Hủy đơn' }).expect(403);
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+    fetchMock.mockRejectedValueOnce(new Error('provider response lost'));
+    try {
+      const first = await http.post(path).set('Authorization', admin).send({ reason: 'Hủy đơn' }).expect(201);
+      expect(first.body).toMatchObject({ status: 'SUCCEEDED', refundStatus: 'PENDING' });
+      expect(store.get('orders', order.id).status).toBe('CANCELLED');
+      const original = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+      expect(original).toMatchObject({
+        orderId: first.body.refundId, requestId: first.body.refundId, amount: 150_000, transId: 12345,
+      });
+      expect(original.orderId).not.toBe(payment.id);
+
+      fetchMock.mockImplementationOnce(async (_url, options) => {
+        const query = JSON.parse(String(options?.body));
+        expect(query.orderId).toBe(payment.id);
+        return Response.json({
+          partnerCode: 'HOMEFARM_TEST', orderId: payment.id, requestId: query.requestId,
+          resultCode: 0, transId: 12345, refundTrans: [
+            { orderId: original.orderId, amount: 150_000, resultCode: 0, transId: 54321 },
+          ],
+        });
+      });
+      await http.post(path).set('Authorization', admin).send({}).expect(201)
+        .expect(({ body }) => expect(body).toMatchObject({ status: 'REFUNDED', refundId: original.orderId }));
+      await http.post(path).set('Authorization', admin).send({ retry: true }).expect(201);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const detail = await http.get(`/api/v1/orders/${order.id}`)
+        .set('Authorization', bearer('user-customer')).expect(200);
+      expect(detail.body).toMatchObject({
+        status: 'REFUNDED', paymentStatus: 'REFUNDED', refundStatus: 'SUCCEEDED', refundAmount: 150_000,
+      });
+      expect(store.list('notifications').filter((item) => item.type === 'PAYMENT_REFUNDED')).toHaveLength(1);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('simulates one full refund for a failed QA check before shipment', async () => {
+    const store = app.get(PlatformStore);
+    const order = store.create('orders', { customerId: 'user-customer', status: 'HARVESTED' });
+    const harvest = store.create('harvests', { orderId: order.id, status: 'QA_PASSED' });
+    store.update('orders', order.id, { harvestId: harvest.id });
+    const payment = store.create('payments', {
+      orderId: order.id, amount: 150_000, provider: 'VNPAY', status: 'SUCCEEDED', sandboxTokenHash: 'demo',
+    });
+    const http = request(app.getHttpServer());
+    const post = () => http.post(`/api/v1/payments/${payment.id}/refund`)
+      .set('Authorization', bearer('user-admin')).send({ reason: 'Kiểm định không đạt' });
+    await post().expect(400);
+    store.update('harvests', harvest.id, { status: 'QA_FAILED' });
+    const [first, second] = await Promise.all([post().expect(201), post().expect(201)]);
+    expect(first.body).toMatchObject({ status: 'REFUNDED', refundStatus: 'SUCCEEDED' });
+    expect(second.body.refundId).toBe(first.body.refundId);
+    expect(store.list('notifications').filter((item) => item.type === 'PAYMENT_REFUNDED')).toHaveLength(1);
   });
 
   it('releases unpaid reservations after 15 minutes and excludes them from orders', async () => {

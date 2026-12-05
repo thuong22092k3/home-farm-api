@@ -4,6 +4,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Param,
   Patch,
   Post,
@@ -456,7 +457,14 @@ export class AdminPortalController {
   @Paginated('admin-portal.support')
   @RequirePermissions('SUPPORT_MANAGE')
   tickets(@Query() query: Record<string, string>) {
-    return this.store.list('supportTickets', query);
+    return this.store.list('supportTickets', query).map(({ claimPhoto: _claimPhoto, ...ticket }) => ticket);
+  }
+
+  @Get('support/:id')
+  @Header('Cache-Control', 'private, no-store')
+  @RequirePermissions('SUPPORT_MANAGE')
+  ticketDetail(@Param('id') id: string) {
+    return this.store.get('supportTickets', id);
   }
 
   @Post('support')
@@ -482,6 +490,13 @@ export class AdminPortalController {
     @Body() body: Record<string, unknown>,
     @CurrentUser() actor: Entity,
   ) {
+    if (this.store.get('supportTickets', id).category === 'HARVEST_CLAIM') {
+      const { status, resolution } = body;
+      if (typeof status !== 'string' || !['OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED'].includes(status) ||
+          (resolution !== undefined && (typeof resolution !== 'string' || resolution.length > 2000)))
+        throw new BadRequestException('Trạng thái hoặc nội dung phản hồi không hợp lệ.');
+      body = { status, ...(typeof resolution === 'string' ? { resolution: resolution.trim() } : {}) };
+    }
     const ticket = this.store.update('supportTickets', id, body);
     this.store.audit(actor.id, 'UPDATE', 'SUPPORT_TICKET', id, body);
     return ticket;
