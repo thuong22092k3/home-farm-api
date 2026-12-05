@@ -188,7 +188,6 @@ Nest is an MIT-licensed open source project. It can grow thanks to the sponsors 
 
 Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
 
-
 ## Local microservices demo
 
 Start the stack from the backend repository:
@@ -216,9 +215,9 @@ local demo data. `.env.compose.example` lists its settings. Pass
 Both frontends use the single gateway. Restart the frontend dev servers after
 setting these values:
 
-| Frontend | Local setting |
-| --- | --- |
-| Customer web | `NEXT_PUBLIC_API_URL=http://127.0.0.1:3003` |
+| Frontend            | Local setting                                                |
+| ------------------- | ------------------------------------------------------------ |
+| Customer web        | `NEXT_PUBLIC_API_URL=http://127.0.0.1:3003`                  |
 | Farmer/Admin portal | `NEXT_PUBLIC_HOME_FARM_API_URL=http://127.0.0.1:3003/api/v1` |
 
 ### Services and events
@@ -258,9 +257,6 @@ and local password `homefarm-local-rabbit`. PostgreSQL is available on
 AWS staging setup: see [docs/aws-staging.md](docs/aws-staging.md).
 
 Low-cost demo: see [local Kubernetes, ECR and S3/CloudFront](docs/aws-free-demo.md).
-
-For uploads and fruit counting on Vercel, see the [S3 and ONNX setup](docs/vercel-s3-onnx.md).
-If uploads return `503` with `Chưa cấu hình kho ảnh S3.`, check the S3 environment variables in the Home Farm API project and redeploy Production after saving them.
 
 ### Đếm quả trong ảnh nhật ký
 
