@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import * as fruitCounting from '../src/modules/farming-diary/count-diary-fruit.js';
 import { FruitCountWorker } from '../src/modules/farming-diary/fruit-count-worker.js';
 import { issueAccessToken } from '../src/platform/auth/credentials.js';
@@ -742,6 +743,65 @@ describe('AppController (e2e)', () => {
     await request(app.getHttpServer())
       .get('/api/v1/plots?size=101')
       .expect(400);
+  });
+
+  it('gives a tree reservation to only one of two simultaneous buyers', async () => {
+    const store = app.get(PlatformStore);
+    const secondBuyer = store.create('users', { role: 'CUSTOMER', status: 'ACTIVE' });
+    const http = request(app.getHttpServer());
+    const results = await Promise.all(['user-customer', secondBuyer.id].map((customerId) =>
+      http.post('/api/v1/orders').set('Authorization', bearer(customerId)).send({
+        plotId: 'plot-tomato-01',
+        planId: 'plan-seasonal',
+        fulfillmentMethod: 'HOME_DELIVERY',
+      }),
+    ));
+    expect(results.map((result) => result.status).sort()).toEqual([201, 400]);
+  });
+
+  it.each([false, true])('handles concurrent duplicate MoMo IPNs (expired: %s)', async (expired) => {
+    vi.stubEnv('MOMO_PARTNER_CODE', 'HOMEFARM_TEST');
+    vi.stubEnv('MOMO_ACCESS_KEY', 'test-access');
+    vi.stubEnv('MOMO_SECRET_KEY', 'test-secret');
+    const store = app.get(PlatformStore);
+    const http = request(app.getHttpServer());
+    const { body: order } = await http.post('/api/v1/orders')
+      .set('Authorization', bearer('user-customer')).send({
+        plotId: 'plot-tomato-01',
+        planId: 'plan-seasonal',
+        fulfillmentMethod: 'HOME_DELIVERY',
+      }).expect(201);
+    const payment = store.create('payments', {
+      orderId: order.id, amount: order.total, mode: 'MOMO_SANDBOX',
+      status: 'PENDING', provider: 'MOMO', customerId: 'user-customer',
+    });
+    const fields = {
+      amount: order.total, extraData: '', message: 'ok', orderId: payment.id,
+      orderInfo: 'Home Farm', orderType: 'momo_wallet', partnerCode: 'HOMEFARM_TEST',
+      payType: 'qr', requestId: payment.id, responseTime: Date.now(),
+      resultCode: 0, transId: 12345,
+    };
+    const signature = createHmac('sha256', 'test-secret')
+      .update(['accessKey=test-access', ...Object.entries(fields).map(([key, value]) => `${key}=${value}`)].join('&'))
+      .digest('hex');
+    const clock = expired ? vi.spyOn(Date, 'now').mockReturnValue(order.paymentExpiresAt) : undefined;
+    try {
+      await Promise.all(Array.from({ length: 2 }, () =>
+        http.post('/api/v1/payments/momo/ipn').send({ ...fields, signature }).expect(204),
+      ));
+      expect(store.get('payments', payment.id)).toMatchObject({
+        status: expired ? 'REQUIRES_RECONCILIATION' : 'SUCCEEDED',
+        providerReference: 12345,
+      });
+      if (expired) {
+        expect(store.get('orders', order.id).status).toBe('EXPIRED');
+        expect(store.get('plots', 'plot-tomato-01').status).toBe('AVAILABLE');
+      }
+      const type = expired ? 'PAYMENT_REQUIRES_RECONCILIATION' : 'PAYMENT_SUCCEEDED';
+      expect(store.list('notifications').filter((item) => item.type === type)).toHaveLength(1);
+    } finally {
+      clock?.mockRestore();
+    }
   });
 
   it('releases unpaid reservations after 15 minutes and excludes them from orders', async () => {
