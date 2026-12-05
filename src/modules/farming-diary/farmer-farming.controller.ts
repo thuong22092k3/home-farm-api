@@ -1,5 +1,7 @@
 import { isFruitImage, supportsFruitCount } from './count-diary-fruit.js';
-import { updateDiaryAnalysis } from './fruit-count-worker.js';
+import { createMediaUpload } from './public-media.js';
+import { ManualPlatformTransaction } from '../../platform/platform-persistence.interceptor.js';
+import { claimFruitAnalysis, finishFruitAnalysis, updateDiaryAnalysis } from './fruit-count-worker.js';
 import { saveDiary } from './save-diary.js';
 import { Paginated } from '../../platform/pagination.js';
 import {
@@ -29,6 +31,27 @@ import { FarmerScope } from '../farmer/farmer-scope.js';
 export class FarmerFarmingController extends FarmerScope {
   constructor(store: PlatformStore) {
     super(store);
+  }
+
+  @Post('media/upload')
+  uploadMedia(@Body() body: Record<string, unknown>) {
+    return createMediaUpload(body.contentType, body.size);
+  }
+
+  @Post('ai/:diaryId/run')
+  @ManualPlatformTransaction()
+  async runAi(@Param('diaryId') id: string, @CurrentUser() farmer: Entity) {
+    const job = await this.store.run(() => {
+      const diary = this.journalDetail(id, farmer);
+      if (!isFruitImage(diary.fruitCountImageUrl))
+        throw new BadRequestException('Ảnh chưa hỗ trợ đếm quả.');
+      const expired = diary.aiAnalysisStatus === 'PROCESSING' &&
+        Number(diary.analysisLeaseUntil) <= Date.now();
+      if (diary.aiAnalysisStatus !== 'PENDING' && !expired)
+        throw new ConflictException('Nhật ký chưa sẵn sàng để dự đoán.');
+      return claimFruitAnalysis(this.store, id, diary.fruitCountImageUrl);
+    }, ['diaries', 'plots', 'farms']);
+    return finishFruitAnalysis(this.store, job);
   }
 
   @Get('journal')

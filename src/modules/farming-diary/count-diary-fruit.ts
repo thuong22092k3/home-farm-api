@@ -1,3 +1,4 @@
+import { isPublicFruitImage } from './public-media.js';
 import { execFile } from 'node:child_process';
 import { resolve } from 'node:path';
 
@@ -17,7 +18,7 @@ export function supportsFruitCount(crop: unknown) {
 export function isFruitImage(value: unknown): value is string {
   if (typeof value !== 'string' || !URL.canParse(value)) return false;
   const url = new URL(value);
-  return (
+  return isPublicFruitImage(url) || (
     url.origin === process.env.FRUIT_COUNT_MEDIA_ORIGIN &&
     url.pathname === '/api/journal-media' &&
     /^[0-9a-f-]{36}\.(?:jpg|png|webp)$/i.test(
@@ -28,9 +29,27 @@ export function isFruitImage(value: unknown): value is string {
 
 export async function countDiaryFruit(image: string) {
   const model = process.env.FRUIT_COUNT_MODEL_PATH;
-  if (!model || !isFruitImage(image)) return { aiAnalysisStatus: 'FAILED' };
+  const inferenceUrl = process.env.FRUIT_COUNT_INFERENCE_URL;
+  if ((!model && !inferenceUrl) || !isFruitImage(image)) return { aiAnalysisStatus: 'FAILED' };
 
   try {
+    if (inferenceUrl) {
+      const secret = process.env.FRUIT_COUNT_INFERENCE_SECRET;
+      if (!secret || !isPublicFruitImage(new URL(image))) throw new Error('Invalid online inference configuration or image');
+      const response = await fetch(inferenceUrl, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(55_000),
+      });
+      if (!response.ok) throw new Error('Online fruit analysis failed');
+      const { fruitCount } = await response.json();
+      if (!Number.isSafeInteger(fruitCount) || fruitCount < 0 || fruitCount > 100_000)
+        throw new Error('Invalid fruit count');
+      return { aiAnalysisStatus: 'COMPLETED', fruitCount, model: fruitModel, fruitCountImageUrl: image };
+    }
+    if (!model) throw new Error('Missing local model');
     const signal = AbortSignal.timeout(8000);
     let response = await fetch(image, { redirect: 'manual', signal });
     const location = response.headers.get('location');

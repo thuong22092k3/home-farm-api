@@ -61,26 +61,33 @@ export class FruitCountWorker implements OnModuleInit, OnModuleDestroy {
               Number(entry.analysisLeaseUntil) <= Date.now())),
       );
       if (!diary) return;
-      const claim = randomUUID();
-      this.store.update('diaries', diary.id, {
-        aiAnalysisStatus: 'PROCESSING',
-        analysisClaim: claim,
-        analysisLeaseUntil: Date.now() + 60_000,
-      });
-      return { id: diary.id, image: String(diary.fruitCountImageUrl), claim };
+      return claimFruitAnalysis(this.store, diary.id, String(diary.fruitCountImageUrl));
     }, ['diaries']);
 
     if (!job) return;
-    const result = await countDiaryFruit(job.image);
-
-    await this.store.run(() => {
-      const diary = this.store.get('diaries', job.id);
-      if (diary.analysisClaim !== job.claim) return;
-      updateDiaryAnalysis(this.store, job.id, {
-        ...result,
-        analysisClaim: null,
-        analysisLeaseUntil: null,
-      });
-    }, ['diaries', 'outbox']);
+    await finishFruitAnalysis(this.store, job);
   }
+}
+
+export function claimFruitAnalysis(store: PlatformStore, id: string, image: string) {
+  const claim = randomUUID();
+  store.update('diaries', id, {
+    aiAnalysisStatus: 'PROCESSING',
+    analysisClaim: claim,
+    analysisLeaseUntil: Date.now() + 75_000,
+  });
+  return { id, image, claim };
+}
+
+export async function finishFruitAnalysis(store: PlatformStore, job: ReturnType<typeof claimFruitAnalysis>) {
+  const result = await countDiaryFruit(job.image);
+  return store.run(() => {
+    const diary = store.get('diaries', job.id);
+    if (diary.analysisClaim !== job.claim) return diary;
+    return updateDiaryAnalysis(store, job.id, {
+      ...result,
+      analysisClaim: null,
+      analysisLeaseUntil: null,
+    });
+  }, ['diaries', 'outbox']);
 }

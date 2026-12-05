@@ -325,6 +325,33 @@ describe('AppController (e2e)', () => {
     expect((await harvest(treeIds[1]).expect(201)).body).toMatchObject({ actualFruitCount: 8, actualYieldKg: 2 });
   });
 
+  it('signs a public S3 image upload only for an authenticated farmer', async () => {
+    vi.stubEnv('HOMEFARM_MEDIA_BUCKET', 'homefarm-demo');
+    vi.stubEnv('HOMEFARM_MEDIA_REGION', 'ap-southeast-1');
+    vi.stubEnv('AWS_ACCESS_KEY_ID', 'test-key');
+    vi.stubEnv('AWS_SECRET_ACCESS_KEY', 'test-secret');
+    const api = request(app.getHttpServer());
+    const path = '/api/v1/farmer/media/upload';
+    const payload = { contentType: 'image/webp', size: 500 };
+    await api.post(path).send(payload).expect(401);
+    await api.post(path).set('Authorization', bearer('user-customer')).send(payload).expect(403);
+    await api.post(path).set('Authorization', bearer('user-farmer'))
+      .send({ ...payload, contentType: 'text/html' }).expect(400);
+    await api.post(path).set('Authorization', bearer('user-farmer'))
+      .send({ ...payload, size: 5 * 1024 * 1024 + 1 }).expect(400);
+    const { body } = await api.post(path).set('Authorization', bearer('user-farmer'))
+      .send(payload).expect(201);
+    expect(body.url).toBe(`${body.uploadUrl}/${body.fields.key}`);
+    expect(body.fields.key).toMatch(/^public\/media\/[0-9a-f-]{36}\.webp$/);
+    expect(body.fields['x-amz-signature']).toMatch(/^[0-9a-f]{64}$/);
+    const policy = JSON.parse(Buffer.from(body.fields.policy, 'base64').toString());
+    expect(policy.conditions).toEqual(expect.arrayContaining([
+      { bucket: 'homefarm-demo' }, { key: body.fields.key },
+      { 'Content-Type': 'image/webp' }, ['content-length-range', 1, 5 * 1024 * 1024],
+    ]));
+    expect(JSON.stringify(body)).not.toContain('test-secret');
+  });
+
   it('queues fruit analysis, limits review to the farmer, and publishes only the reviewed count', async () => {
     vi.stubEnv('FRUIT_COUNT_MEDIA_ORIGIN', 'http://localhost:3001');
     const analysis = vi.spyOn(fruitCounting, 'countDiaryFruit');
@@ -354,7 +381,9 @@ describe('AppController (e2e)', () => {
       await worker.processNext();
       expect(store.get('diaries', id).aiAnalysisStatus).toBe('FAILED');
       await api.post(`/api/v1/farmer/ai/${id}/retry`).set('Authorization', farmer).send({}).expect(201);
-      await worker.processNext();
+      await api.post(`/api/v1/farmer/ai/${id}/run`).set('Authorization', bearer(anotherFarmer.id)).expect(403);
+      await api.post(`/api/v1/farmer/ai/${id}/run`).set('Authorization', farmer).expect(201);
+      await api.post(`/api/v1/farmer/ai/${id}/run`).set('Authorization', farmer).expect(409);
       expect(store.get('diaries', id).fruitCount).toBe(18);
       const timeline = `/api/v1/plots/${plotId}/timeline`;
       const pending = await api.get(timeline).expect(200);

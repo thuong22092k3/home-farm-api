@@ -41,5 +41,6 @@ RUN apt-get update \
     && /opt/fruit-count/bin/pip install --no-cache-dir onnxruntime pillow numpy \
     && rm -rf /var/lib/apt/lists/*
 COPY scripts/count-fruit.py ./scripts/count-fruit.py
+COPY deploy/fruit-inference/count_fruit.py ./deploy/fruit-inference/count_fruit.py
 ENV FRUIT_COUNT_PYTHON=/opt/fruit-count/bin/python
 USER node

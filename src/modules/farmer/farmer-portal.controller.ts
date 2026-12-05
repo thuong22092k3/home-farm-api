@@ -189,8 +189,14 @@ export class FarmerPortalController extends FarmerScope {
     if (typeof name !== 'string' || !name.trim() || name.length > 180 ||
         typeof region !== 'string' || !region.trim() || region.length > 180)
       throw new BadRequestException('Nhập tên và khu vực nhà vườn.');
+    const { imageUrl } = body;
+    if (imageUrl !== undefined && (
+      typeof imageUrl !== 'string' || imageUrl.length > 2048 ||
+      !URL.canParse(imageUrl) || !['http:', 'https:'].includes(new URL(imageUrl).protocol)
+    )) throw new BadRequestException('Đường dẫn ảnh nhà vườn không hợp lệ.');
     return this.store.create('farms', {
       name: name.trim(), region: region.trim(), farmerId: farmer.id,
+      ...(imageUrl ? { imageUrl } : {}),
       mapOutline: this.mapOutline(body.mapOutline), status: 'ACTIVE',
     });
   }

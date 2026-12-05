@@ -13,6 +13,10 @@ export function withHarvestProgress(store: PlatformStore, order: Entity) {
       yieldKg: harvest.actualYieldKg,
       fruitCount: harvest.actualFruitCount,
       batchCount: Array.isArray(harvest.batches) ? harvest.batches.length : 1,
+      ...(Array.isArray(harvest.imageUrls) ? {
+        imageUrls: harvest.imageUrls.filter((url) =>
+          typeof url === 'string' && /^https?:\/\//i.test(url) && URL.canParse(url)),
+      } : {}),
       finalized: harvest.status !== 'IN_PROGRESS',
     },
   } : order;

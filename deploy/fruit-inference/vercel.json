@@ -1,0 +1,4 @@
+{
+  "regions": ["sin1"],
+  "functions": { "api/count.py": { "maxDuration": 60, "includeFiles": "count_fruit.py" } }
+}
