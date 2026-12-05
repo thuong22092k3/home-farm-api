@@ -1,3 +1,4 @@
+import { notifyDiaryPublished } from './diary-notification.js';
 import type { Connection } from 'mongoose';
 import type { PlatformStore } from '../platform-store.service.js';
 import {
@@ -67,15 +68,7 @@ export async function consume(
     }
     if (role === 'notification') {
       if (event.type === 'diary.published.v1' && event.payload.customerId) {
-        store.notify(
-          event.payload.customerId,
-          'DIARY_UPDATED',
-          'Nhật ký cây trồng có cập nhật mới',
-          {
-            diaryId: event.payload.diary.id,
-            plotId: event.payload.diary.plotId,
-          },
-        );
+        notifyDiaryPublished(store, event.payload.diary, event.payload.customerId);
       }
       if (event.type === 'payment.succeeded.v1')
         store.notify(

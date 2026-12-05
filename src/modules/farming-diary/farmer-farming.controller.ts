@@ -1,3 +1,4 @@
+import { notifyFruitCountConfirmed } from '../../platform/events/diary-notification.js';
 import { isFruitImage, supportsFruitCount } from './count-diary-fruit.js';
 import { createMediaUpload } from './public-media.js';
 import { ManualPlatformTransaction } from '../../platform/platform-persistence.interceptor.js';
@@ -225,10 +226,12 @@ export class FarmerFarmingController extends FarmerScope {
     const count = body.confirmedFruitCount;
     if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0 || count > 100_000)
       throw new BadRequestException('Count must be a non-negative integer');
-    return updateDiaryAnalysis(this.store, id, {
+    const updated = updateDiaryAnalysis(this.store, id, {
       confirmedFruitCount: count,
       farmerValidation: count === diary.fruitCount ? 'CONFIRMED' : 'CORRECTED',
       validatedAt: new Date().toISOString(),
     });
+    notifyFruitCountConfirmed(this.store, updated);
+    return updated;
   }
 }

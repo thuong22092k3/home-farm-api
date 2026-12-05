@@ -1,6 +1,6 @@
 import { emit, recordPayment } from '../../platform/events/domain-events.js';
 import { Paginated } from '../../platform/pagination.js';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import QRCode from 'qrcode';
 import type { Request } from 'express';
 import {
@@ -32,6 +32,7 @@ import { sandboxPage } from './sandbox-page.js';
 import {
   confirmSharedMomoPayment,
   createMomoCheckout,
+  processMomoRefund,
   verifyMomoNotification,
 } from './momo-sandbox.js';
 
@@ -243,7 +244,8 @@ export class PaymentController {
     if (
       body.resultCode !== 0 ||
       payment.status === 'SUCCEEDED' ||
-      payment.status === 'REQUIRES_RECONCILIATION'
+      payment.status === 'REQUIRES_RECONCILIATION' ||
+      payment.status === 'REFUNDED'
     )
       return;
     if (
@@ -258,7 +260,8 @@ export class PaymentController {
       const current = this.store.get('payments', paymentId);
       if (
         current.status === 'SUCCEEDED' ||
-        current.status === 'REQUIRES_RECONCILIATION'
+        current.status === 'REQUIRES_RECONCILIATION' ||
+        current.status === 'REFUNDED'
       )
         return;
       const order = this.store.get('orders', String(current.orderId));
@@ -366,23 +369,123 @@ export class PaymentController {
       throw new ForbiddenException('Access to payments is denied');
     return this.store.list('payments', query);
   }
-  @Post('payments/:id/refund')
+  @Get('payments/refund-candidates')
   @UseGuards(PortalAuthGuard, RolesGuard, PermissionsGuard)
   @Roles('ADMIN', 'SUPER_ADMIN')
   @RequirePermissions('FINANCE_MANAGE')
-  refund(@Param('id') id: string, @Body() body: Record<string, unknown>) {
-    const payment = this.store.get('payments', id);
-    if (payment.mode === 'MOMO_SANDBOX')
-      throw new BadRequestException('MoMo gateway refunds are not implemented');
-    if (payment.status !== 'SUCCEEDED')
-      throw new BadRequestException('Only successful payments can be refunded');
-    this.store.update('orders', String(payment.orderId), {
-      status: 'REFUNDED',
+  refundCandidates() {
+    const orders = new Map(this.store.list('orders').map((order) => [order.id, order]));
+    return this.store.list('payments')
+      .filter((payment) => {
+        const order = orders.get(String(payment.orderId));
+        return Boolean(payment.refundId || (order && this.refundEligible(payment, order)) ||
+          payment.status === 'REQUIRES_RECONCILIATION');
+      })
+      .map((payment) => this.refundView(payment));
+  }
+
+  @Post('payments/:id/refund')
+  @ManualPlatformTransaction()
+  @UseGuards(PortalAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('ADMIN', 'SUPER_ADMIN')
+  @RequirePermissions('FINANCE_MANAGE')
+  async refund(@Param('id') id: string, @Body() body: Record<string, unknown>, @CurrentUser() admin: Entity) {
+    const job = await this.store.run(() => {
+      const payment = this.store.get('payments', id);
+      if (payment.status === 'REFUNDED' || Number(payment.refundLeaseUntil) > Date.now())
+        return { view: this.refundView(payment) };
+      const order = this.store.get('orders', String(payment.orderId));
+      if (!this.refundEligible(payment, order))
+        throw new BadRequestException('Chỉ hoàn tiền đơn đã hủy, đơn không đạt kiểm định trước giao hàng hoặc giao dịch cần đối soát.');
+
+      const isMomo = payment.mode === 'MOMO_SANDBOX';
+      if (!isMomo && typeof payment.sandboxTokenHash !== 'string')
+        throw new BadRequestException('Giao dịch này cần đối soát hoàn tiền thủ công.');
+      const amount = Number(payment.amount);
+      const transId = payment.providerReference;
+      if (!Number.isSafeInteger(amount) || amount <= 0 ||
+          (isMomo && (amount < 1000 || amount > 50_000_000 || typeof transId !== 'number' ||
+            !Number.isSafeInteger(transId) || transId <= 0)))
+        throw new BadRequestException('Số tiền hoặc mã giao dịch gốc không hợp lệ để hoàn qua cổng.');
+
+      const existingId = typeof payment.refundId === 'string' ? payment.refundId : undefined;
+      const refundId = existingId ?? randomUUID();
+      if (!existingId) {
+        const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+        if (!reason || reason.length > 500)
+          throw new BadRequestException('Nhập lý do hoàn tiền từ 1 đến 500 ký tự.');
+        this.store.update('payments', id, {
+          refundId, refundReason: reason, refundStatus: 'PENDING',
+          refundRequestedAt: new Date().toISOString(),
+        });
+        this.store.update('orders', order.id, {
+          refundStatus: 'PENDING', refundMode: isMomo ? 'MOMO_SANDBOX' : 'DEMO',
+          ...(payment.status === 'SUCCEEDED' ? { refundBlockingPaymentId: payment.id } : {}),
+        });
+        this.store.audit(admin.id, 'REFUND_REQUESTED', 'PAYMENT', id, { refundId, reason });
+      }
+
+      if (!isMomo) return { view: this.completeRefund(payment, order) };
+
+      const claim = randomUUID();
+      this.store.update('payments', id, { refundClaim: claim, refundLeaseUntil: Date.now() + 60_000 });
+      return { refundId, claim, amount, transId: Number(transId), query: Boolean(existingId) && body.retry !== true };
     });
-    return this.store.update('payments', id, {
-      status: 'REFUNDED',
-      refundReason: body.reason,
+    if ('view' in job) return job.view;
+
+    const result = await processMomoRefund(
+      { id: job.refundId, paymentId: id, amount: job.amount, transId: job.transId }, job.query,
+    ).catch(() => ({ confirmed: false, resultCode: undefined, httpStatus: undefined }));
+    return this.store.run(() => {
+      const payment = this.store.get('payments', id);
+      if (payment.refundClaim !== job.claim) return this.refundView(payment);
+      const order = this.store.get('orders', String(payment.orderId));
+      this.store.update('payments', id, {
+        refundClaim: null, refundLeaseUntil: null,
+        refundResultCode: result.resultCode ?? null, refundHttpStatus: result.httpStatus ?? null,
+      });
+      return result.confirmed ? this.completeRefund(payment, order) : this.refundView(payment);
     });
+  }
+
+  private refundEligible(payment: Entity, order: Entity) {
+    if (payment.status === 'REQUIRES_RECONCILIATION')
+      return payment.mode === 'MOMO_SANDBOX';
+    if (payment.status !== 'SUCCEEDED' || order.shipmentId || order.handedOverAt)
+      return false;
+    if (order.refundBlockingPaymentId === payment.id && payment.refundId) return true;
+    if (order.status === 'CANCELLED') return !this.store.findOne('walletEntries',
+      (entry) => entry.orderId === order.id && entry.type === 'ORDER_REVENUE');
+
+    return order.status === 'HARVESTED' && typeof order.harvestId === 'string' &&
+      this.store.findOne('harvests', (harvest) =>
+        harvest.id === order.harvestId && harvest.orderId === order.id && harvest.status === 'QA_FAILED',
+      ) !== undefined;
+  }
+
+  private completeRefund(payment: Entity, order: Entity) {
+    const latePayment = payment.status === 'REQUIRES_RECONCILIATION';
+    const refundedAt = new Date().toISOString();
+    const updated = this.store.update('payments', payment.id, {
+      status: 'REFUNDED', refundStatus: 'SUCCEEDED', refundedAt,
+    });
+    this.store.update('orders', order.id, {
+      refundStatus: 'SUCCEEDED', refundAmount: payment.amount, refundedAt,
+      ...(latePayment ? {} : { status: 'REFUNDED', paymentStatus: 'REFUNDED', refundBlockingPaymentId: null }),
+    });
+    this.store.notify(
+      String(order.customerId), 'PAYMENT_REFUNDED',
+      payment.mode === 'MOMO_SANDBOX' ? 'MoMo Sandbox đã xác nhận hoàn tiền' : 'Đã ghi nhận hoàn tiền mô phỏng',
+      { orderId: order.id },
+    );
+    return this.refundView(updated);
+  }
+
+  private refundView(payment: Entity) {
+    const { id, orderId, amount, provider, mode, status, refundStatus, refundReason,
+      refundedAt, refundResultCode, refundHttpStatus, refundId } = payment;
+    return { id, orderId, amount, provider, mode, status, refundStatus, refundReason,
+      refundedAt, refundResultCode, refundHttpStatus, refundId };
   }
 
   @Get('farmer-wallet/:farmerId')

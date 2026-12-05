@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   BadGatewayException,
   GatewayTimeoutException,
@@ -188,4 +188,45 @@ export function verifyMomoNotification(body: Record<string, unknown>) {
     !timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(supplied, 'hex'))
   )
     throw new UnauthorizedException('Invalid MoMo signature');
+}
+
+type MomoRefund = { id: string; paymentId: string; amount: number; transId: number };
+
+export async function processMomoRefund(refund: MomoRefund, query: boolean) {
+  const { partnerCode, accessKey, secretKey } = config();
+  const payload = query
+    ? { orderId: refund.paymentId, partnerCode, requestId: randomUUID(), lang: 'vi' }
+    : {
+        amount: refund.amount, description: 'Home Farm refund', orderId: refund.id,
+        partnerCode, requestId: refund.id, transId: refund.transId, lang: 'vi',
+      };
+  const fields = query
+    ? ['orderId', 'partnerCode', 'requestId']
+    : ['amount', 'description', 'orderId', 'partnerCode', 'requestId', 'transId'];
+  const path = query ? 'query' : 'refund';
+  try {
+    const response = await fetch(`${gateway}/v2/gateway/api/${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, signature: sign(secretKey, accessKey, payload, fields) }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(30_000),
+    });
+    const result = await response.json();
+    if (!response.ok || !result || result.partnerCode !== partnerCode ||
+        result.requestId !== payload.requestId || result.orderId !== payload.orderId)
+      return { confirmed: false, httpStatus: response.status };
+    const record = query
+      ? result.resultCode === 0 && result.transId === refund.transId &&
+        Array.isArray(result.refundTrans) && result.refundTrans.find((item: unknown) =>
+          typeof item === 'object' && item !== null && 'orderId' in item && item.orderId === refund.id)
+      : result;
+    return {
+      confirmed: Boolean(record && record.resultCode === 0 && record.amount === refund.amount &&
+        Number.isSafeInteger(record.transId) && record.transId > 0),
+      resultCode: typeof record?.resultCode === 'number' ? record.resultCode : undefined,
+    };
+  } catch {
+    return { confirmed: false };
+  }
 }
