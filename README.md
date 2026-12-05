@@ -259,6 +259,9 @@ AWS staging setup: see [docs/aws-staging.md](docs/aws-staging.md).
 
 Low-cost demo: see [local Kubernetes, ECR and S3/CloudFront](docs/aws-free-demo.md).
 
+For uploads and fruit counting on Vercel, see the [S3 and ONNX setup](docs/vercel-s3-onnx.md).
+If uploads return `503` with `Chưa cấu hình kho ảnh S3.`, check the S3 environment variables in the Home Farm API project and redeploy Production after saving them.
+
 ### Đếm quả trong ảnh nhật ký
 
 Backend có thể chạy bản ONNX của CITDET YOLO11m trên CPU. Cài
