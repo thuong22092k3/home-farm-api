@@ -135,7 +135,18 @@ export class FarmerLogisticsController extends FarmerScope {
       ...(finished ? { status: 'HARVESTED' } : {}),
       harvestId: harvest.id,
     });
+    this.notifyHarvest(order, finished);
     return harvest;
+  }
+
+  private notifyHarvest(order: Entity, finished: boolean) {
+    if (typeof order.customerId !== 'string') return;
+    this.store.notify(
+      order.customerId,
+      'HARVEST_UPDATED',
+      finished ? 'Nhà vườn đã chốt thu hoạch' : 'Nhà vườn vừa cập nhật một đợt thu hoạch',
+      { orderId: order.id },
+    );
   }
 
   private groupActual(order: Entity, value: unknown) {
@@ -166,7 +177,9 @@ export class FarmerLogisticsController extends FarmerScope {
     if (order.harvestId !== id || !['CONFIRMED', 'GROWING', 'READY_TO_HARVEST'].includes(String(order.status)))
       throw new BadRequestException('Đơn chưa sẵn sàng chốt thu hoạch.');
     this.store.update('orders', order.id, { status: 'HARVESTED' });
-    return this.store.update('harvests', id, { status: 'AWAITING_QA' });
+    const finalized = this.store.update('harvests', id, { status: 'AWAITING_QA' });
+    this.notifyHarvest(order, true);
+    return finalized;
   }
 
   @Patch('harvests/:id/progress')

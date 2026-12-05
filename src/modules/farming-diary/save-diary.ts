@@ -1,3 +1,4 @@
+import { notifyDiaryPublished } from '../../platform/events/diary-notification.js';
 import type { PlatformStore } from '../../platform/platform-store.service.js';
 import { BadRequestException } from '@nestjs/common';
 import { supportsFruitCount, isFruitImage } from './count-diary-fruit.js';
@@ -96,15 +97,7 @@ export function saveDiary(store: PlatformStore, body: Record<string, unknown>) {
   if (process.env.HOMEFARM_SPLIT_MODE === 'true') {
     emit(store, 'diary.published.v1', diary.id, { diary, customerId });
   } else if (customerId) {
-    store.notify(
-      customerId,
-      'DIARY_UPDATED',
-      'Nhật ký cây trồng có cập nhật mới',
-      {
-        diaryId: diary.id,
-        plotId: plot.id,
-      },
-    );
+    notifyDiaryPublished(store, diary, customerId);
   }
   return diary;
 }

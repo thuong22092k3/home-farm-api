@@ -208,7 +208,11 @@ describe('AppController (e2e)', () => {
     const childrenUrl = `/api/v1/farmer/plots?includeSketch=true&parentPlotId=${lot.body.id}`;
     const children = await api.get(childrenUrl).set('Authorization', farmer).expect(200);
     expect(children.body.data).toHaveLength(3);
-    expect(children.body.data[0]).toMatchObject({ status: 'SKETCH_DRAFT', mapRow: 1 });
+    expect(children.body.data).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: 'SKETCH_DRAFT', mapRow: 1, mapColumn: 1 }),
+      expect.objectContaining({ status: 'SKETCH_DRAFT', mapRow: 1, mapColumn: 2 }),
+      expect.objectContaining({ status: 'SKETCH_DRAFT', mapRow: 2, mapColumn: 1 }),
+    ]));
     await api.patch(`${lotUrl}/sketch/remove`).set('Authorization', farmer).expect(200);
     const removed = await api.get(childrenUrl).set('Authorization', farmer).expect(200);
     expect(removed.body.data).toEqual([]);
@@ -280,6 +284,11 @@ describe('AppController (e2e)', () => {
     expect((await readOrder()).body).toMatchObject({
       status: 'HARVESTED', harvestActual: { fruitCount: 81, yieldKg: 34, batchCount: 2, finalized: true },
     });
+    expect(store.list('notifications').filter((item) => item.type === 'HARVEST_UPDATED')).toEqual([
+      expect.objectContaining({ userId: 'user-customer', data: { orderId: order.id } }),
+      expect.objectContaining({ userId: 'user-customer', data: { orderId: order.id } }),
+    ]);
+
   });
 
   it('orders trees from different lots in one farm and scopes journal and harvest to those trees', async () => {
@@ -314,7 +323,10 @@ describe('AppController (e2e)', () => {
     const journal = (treeId: string) => api.post('/api/v1/farmer/journal').set('Authorization', farmer)
       .send({ plotId: lot.id, orderId, activityType: 'OTHER', growthStage: 'FRUITING', fruitObservations: [{ treeId, count: 8 }] });
     await journal(trees[3].id).expect(400);
-    await journal(treeIds[1]).expect(201);
+    const saved = await journal(treeIds[1]).expect(201);
+    expect(store.list('notifications').find((item) => item.type === 'DIARY_MILESTONE')).toMatchObject({
+      userId: 'user-customer', data: { orderId, diaryId: saved.body.id, plotId: lot.id },
+    });
     expect((await api.get(`/api/v1/plots/${lot.id}/timeline`).expect(200)).body.diaries).toEqual([]);
     const timeline = await api.get(`/api/v1/orders/${orderId}/timeline`).set('Authorization', customer).expect(200);
     expect(timeline.body.diaries[0].fruitObservation).toMatchObject({ scope: 'TREE_GROUP', totalTreeCount: 3, sampledTreeCount: 1 });
@@ -363,6 +375,7 @@ describe('AppController (e2e)', () => {
     const worker = app.get(FruitCountWorker);
     const anotherFarmer = store.create('users', { role: 'FARMER', status: 'ACTIVE' });
     const plotId = 'plot-demo-pomelo';
+    store.update('plots', plotId, { customerId: 'user-customer' });
     const api = request(app.getHttpServer());
     const farmer = bearer('user-farmer');
     const entry = {
@@ -396,6 +409,11 @@ describe('AppController (e2e)', () => {
       const confirmed = await api.get(timeline).expect(200);
       expect(confirmed.body.diaries[0]).toMatchObject({ confirmedFruitCount: 16, fruitCountImageUrl: photo, growthStage: 'FRUITING' });
       expect(confirmed.body.diaries[0]).not.toHaveProperty('fruitCount');
+      await api.post(`/api/v1/farmer/ai/${id}/confirm`).set('Authorization', farmer).send(review).expect(201);
+      expect(store.list('notifications').filter((item) => item.type === 'DIARY_FRUIT_CONFIRMED')).toEqual([
+        expect.objectContaining({ userId: 'user-customer', data: { diaryId: id, plotId } }),
+      ]);
+
     } finally {
       analysis.mockRestore();
     }
