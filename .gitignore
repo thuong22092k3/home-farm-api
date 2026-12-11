@@ -72,3 +72,4 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
 # Local report and slide exports
 /output/docx/
+/Kich_ban_chay_chuong_trinh_IS6002.docx
