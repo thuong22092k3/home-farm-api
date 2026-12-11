@@ -63,3 +63,12 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
 # Local fruit analysis model
 /models/best.onnx
+
+# Local AI assistant skills
+/.agents/skills/
+/.claude/skills/
+/.cursor/skills/
+/.devin/skills/
+
+# Local report and slide exports
+/output/docx/
