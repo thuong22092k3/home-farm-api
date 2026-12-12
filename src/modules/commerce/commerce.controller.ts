@@ -1,3 +1,4 @@
+import { matchesListSearch } from '../../platform/list-search.js';
 import { withHarvestProgress } from '../logistics/order-harvest-progress.js';
 import { Paginated } from '../../platform/pagination.js';
 import {
@@ -376,10 +377,19 @@ export class CommerceController {
   @UseGuards(PortalAuthGuard)
   @Paginated('commerce.orders')
   orders(@Query() query: Record<string, string>, @CurrentUser() actor: Entity) {
+    const { q, orderView, ...filters } = query;
     return this.store
-      .list('orders', query)
+      .list('orders', filters)
       .filter((order) => this.canReadOrder(order, actor))
-      .map((order) => withHarvestProgress(this.store, order));
+      .filter((order) => matchesListSearch(q, order.id, order.orderCode, order.code))
+      .map((order) => withHarvestProgress(this.store, order))
+      .filter((order) => {
+        if (orderView === 'completed') return order.status === 'COMPLETED';
+        if (orderView === 'handover') {
+          return Boolean(order.handedOverAt) && ['HARVESTED', 'FULFILLING'].includes(String(order.status));
+        }
+        return true;
+      });
   }
   @Get('orders/new-count')
   @UseGuards(PortalAuthGuard)

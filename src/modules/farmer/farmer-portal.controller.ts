@@ -1,3 +1,4 @@
+import { matchesListSearch } from '../../platform/list-search.js';
 import { withHarvestProgress } from '../logistics/order-harvest-progress.js';
 import { FarmerScope } from './farmer-scope.js';
 import { Paginated } from '../../platform/pagination.js';
@@ -98,16 +99,25 @@ export class FarmerPortalController extends FarmerScope {
     @CurrentUser() farmer: Entity,
     @Query() query: Record<string, string>,
   ): Entity[] {
-    const { plotId, ...filters } = query;
+    const { plotId, q, status, ...filters } = query;
     const plots = new Map(this.farmerPlots(farmer.id).map((plot) => [plot.id, plot]));
     return this.store.list('orders', filters).flatMap((order) => {
       const plot = plots.get(orderJournalPlotId(order));
-      return plot && (!plotId || plotId === plot.id || orderInventoryPlotIds(order).includes(plotId))
-        ? [{ ...order, plotName: plot.name ?? plot.cropType,
-            ...(order.adoptionKind === 'TREE_GROUP' ? {
-              adoptedTrees: orderInventoryPlotIds(order).map((id) => ({ id, name: plots.get(id)?.name ?? plots.get(id)?.cropType ?? id })),
-            } : {}) }]
-        : [];
+      if (!plot || (plotId && plotId !== plot.id && !orderInventoryPlotIds(order).includes(plotId)) ||
+          (status && order.status !== status)) return [];
+      const plotName = plot.name ?? plot.cropType;
+      const customerName = this.store.findOne('users', (item) => item.id === order.customerId)?.name;
+      if (!matchesListSearch(q, order.id, order.orderCode, order.code, plotName, customerName)) return [];
+      return [{
+        ...order,
+        plotName,
+        customerName,
+        ...(order.adoptionKind === 'TREE_GROUP' ? {
+          adoptedTrees: orderInventoryPlotIds(order).map((id) => ({
+            id, name: plots.get(id)?.name ?? plots.get(id)?.cropType ?? id,
+          })),
+        } : {}),
+      }];
     });
   }
 
@@ -125,6 +135,7 @@ export class FarmerPortalController extends FarmerScope {
     this.assertOwnsPlot(farmer.id, String(order.plotId));
     return {
       ...withHarvestProgress(this.store, order),
+      customerName: this.store.findOne('users', (item) => item.id === order.customerId)?.name,
       plot: this.store.get('plots', orderJournalPlotId(order)),
       ...(order.adoptionKind === 'TREE_GROUP' ? {
         adoptedTrees: orderInventoryPlotIds(order).map((id) => {
@@ -171,11 +182,12 @@ export class FarmerPortalController extends FarmerScope {
   @Paginated('farmer-portal.plots')
   plots(@CurrentUser() farmer: Entity, @Query() query: Record<string, string>) {
     const farmIds = new Set(this.farmerFarms(farmer.id).map((item) => item.id));
-    const { includeSketch, ...filters } = query;
+    const { includeSketch, q, status, ...filters } = query;
     return this.store
       .list('plots', filters)
       .filter((item) => farmIds.has(String(item.farmId)) && item.status !== 'SKETCH_REMOVED' &&
-        (includeSketch === 'true' || item.status !== 'SKETCH_DRAFT'));
+        (includeSketch === 'true' || item.status !== 'SKETCH_DRAFT') &&
+        (!status || item.status === status) && matchesListSearch(q, item.id, item.name, item.cropType, item.season));
   }
 
   @Get('farms')
@@ -539,7 +551,10 @@ export class FarmerPortalController extends FarmerScope {
     @CurrentUser() farmer: Entity,
     @Query() query: Record<string, string>,
   ) {
-    return this.store.list('liveStreams', { ...query, farmerId: farmer.id });
+    const { q, status, ...filters } = query;
+    return this.store.list('liveStreams', { ...filters, farmerId: farmer.id }).filter(
+      (item) => item.farmerId === farmer.id && (!status || item.status === status) && matchesListSearch(q, item.id, item.title),
+    );
   }
 
   @Post('livestreams')
@@ -578,11 +593,14 @@ export class FarmerPortalController extends FarmerScope {
 
   @Get('wallet')
   wallet(@CurrentUser() farmer: Entity) {
-    const entries = this.store.list('walletEntries', { farmerId: farmer.id });
+    const entries = this.store.list('walletEntries', { farmerId: farmer.id }).filter((item) => item.farmerId === farmer.id);
     return {
       balance: entries.reduce((sum, item) => sum + Number(item.amount), 0),
-      entries,
-      payouts: this.store.list('payouts', { farmerId: farmer.id }),
+      entries: entries.map((entry) => {
+        const order = this.store.findOne('orders', (item) => item.id === entry.orderId);
+        return { ...entry, orderCode: order?.orderCode ?? order?.code };
+      }),
+      payouts: this.store.list('payouts', { farmerId: farmer.id }).filter((item) => item.farmerId === farmer.id),
     };
   }
 

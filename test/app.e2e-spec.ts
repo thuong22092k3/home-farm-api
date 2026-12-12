@@ -320,6 +320,11 @@ describe('AppController (e2e)', () => {
     store.update('orders', orderId, { status: 'PAID' });
     await api.patch(`/api/v1/farmer/orders/${orderId}/confirm`).set('Authorization', farmer).expect(200);
     for (const id of treeIds) expect(store.get('plots', id).status).toBe('ADOPTED');
+    const farmerOrders = await api.get('/api/v1/farmer/orders')
+      .set('Authorization', farmer).query({ q: orderId, status: 'CONFIRMED', size: 1 }).expect(200);
+    expect(farmerOrders.body).toMatchObject({
+      totalItems: 1, data: [{ id: orderId, customerName: store.get('users', 'user-customer').name }],
+    });
     const journal = (treeId: string) => api.post('/api/v1/farmer/journal').set('Authorization', farmer)
       .send({ plotId: lot.id, orderId, activityType: 'OTHER', growthStage: 'FRUITING', fruitObservations: [{ treeId, count: 8 }] });
     await journal(trees[3].id).expect(400);
@@ -449,6 +454,12 @@ describe('AppController (e2e)', () => {
       .set('Authorization', farmer).expect(200);
     expect(list.body).toMatchObject({ page: 2, totalPages: 2, totalItems: 2, hasNext: false });
     expect(list.body.data).toHaveLength(1);
+    const byOrder = await api.get('/api/v1/farmer/journal').set('Authorization', farmer)
+      .query({ orderId: order.id, q: 'tuoi cay', size: 1 }).expect(200);
+    expect(byOrder.body).toMatchObject({ totalItems: 2, data: [{ orderId: order.id }] });
+    const excluded = await api.get('/api/v1/farmer/journal').set('Authorization', farmer)
+      .query({ orderId: order.id.slice(0, 8) }).expect(200);
+    expect(excluded.body.totalItems).toBe(0);
     const edited = await api.patch(`/api/v1/farmer/journal/${created.body.id}`).set('Authorization', farmer)
       .send({ description: 'Đã tưới và kiểm tra quả', plotId: 'plot-demo-mango' }).expect(200);
     expect(edited.body).toMatchObject({ description: 'Đã tưới và kiểm tra quả', plotId, orderId: order.id });
