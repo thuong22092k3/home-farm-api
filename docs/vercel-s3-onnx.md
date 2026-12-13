@@ -29,7 +29,7 @@
 }]
 ```
 
-4. Cấp một IAM identity của Home Farm API quyền `s3:PutObject` trên `arn:aws:s3:::homefarm-demo/public/media/*`. Cấp một IAM identity của hàm ONNX quyền `s3:GetObject` trên `arn:aws:s3:::homefarm-demo/models/best.onnx`. Tải file `models/best.onnx` lên đúng key này và dùng mã hóa SSE-S3 mặc định. Tạo credentials cho hai môi trường Vercel. Chính sách bucket ở trên chỉ công khai ảnh và giữ model riêng tư.
+4. Cấp một IAM identity của Home Farm API quyền `s3:PutObject` trên `arn:aws:s3:::homefarm-demo/public/media/*`. Cấp identity của hàm ONNX quyền `s3:GetObject` trên `arn:aws:s3:::homefarm-demo/models/best.onnx` và `s3:PutObject` trên `arn:aws:s3:::homefarm-demo/public/media/*` để lưu ảnh YOLO đã vẽ bounding box. Tải file `models/best.onnx` lên đúng key này và dùng mã hóa SSE-S3 mặc định. Tạo credentials riêng cho hai project Vercel. Chính sách bucket chỉ công khai ảnh và giữ model riêng tư.
 
 ## Vercel
 

@@ -2,6 +2,7 @@ import hmac
 import os
 import re
 import tempfile
+import uuid
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -11,7 +12,7 @@ import boto3
 from botocore.config import Config
 from flask import Flask, jsonify, request, current_app
 
-from count_fruit import MAX_BYTES, count
+from count_fruit import MAX_BYTES, analyze
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -70,7 +71,22 @@ def count_image():
             data = response.read(MAX_BYTES + 1)
         if len(data) > MAX_BYTES:
             return jsonify(error="Image too large"), 413
-        return jsonify(fruitCount=count(model_path(), data))
+        fruit_count, annotated_image = analyze(model_path(), data)
+        key = f"public/media/{uuid.uuid4()}.jpg"
+        boto3.client("s3", region_name=os.environ["HOMEFARM_MEDIA_REGION"],
+                     config=Config(connect_timeout=5, read_timeout=15)).put_object(
+            Bucket=os.environ["HOMEFARM_MEDIA_BUCKET"],
+            Key=key,
+            Body=annotated_image,
+            ContentType="image/jpeg",
+            CacheControl="public, max-age=31536000, immutable",
+        )
+        region = os.environ["HOMEFARM_MEDIA_REGION"]
+        bucket = os.environ["HOMEFARM_MEDIA_BUCKET"]
+        return jsonify(
+            fruitCount=fruit_count,
+            annotatedImageUrl=f"https://{bucket}.s3.{region}.amazonaws.com/{key}",
+        )
     except Exception as error:
         current_app.logger.error("Fruit inference failed (%s)", type(error).__name__)
         return jsonify(error="Fruit inference failed"), 502
