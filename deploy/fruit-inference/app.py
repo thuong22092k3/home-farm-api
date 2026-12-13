@@ -73,20 +73,24 @@ def count_image():
             return jsonify(error="Image too large"), 413
         fruit_count, annotated_image = analyze(model_path(), data)
         key = f"public/media/{uuid.uuid4()}.jpg"
-        boto3.client("s3", region_name=os.environ["HOMEFARM_MEDIA_REGION"],
-                     config=Config(connect_timeout=5, read_timeout=15)).put_object(
-            Bucket=os.environ["HOMEFARM_MEDIA_BUCKET"],
-            Key=key,
-            Body=annotated_image,
-            ContentType="image/jpeg",
-            CacheControl="public, max-age=31536000, immutable",
-        )
-        region = os.environ["HOMEFARM_MEDIA_REGION"]
-        bucket = os.environ["HOMEFARM_MEDIA_BUCKET"]
-        return jsonify(
-            fruitCount=fruit_count,
-            annotatedImageUrl=f"https://{bucket}.s3.{region}.amazonaws.com/{key}",
-        )
+        result = {"fruitCount": fruit_count}
+        try:
+            boto3.client("s3", region_name=os.environ["HOMEFARM_MEDIA_REGION"],
+                         config=Config(connect_timeout=5, read_timeout=15)).put_object(
+                Bucket=os.environ["HOMEFARM_MEDIA_BUCKET"],
+                Key=key,
+                Body=annotated_image,
+                ContentType="image/jpeg",
+                CacheControl="public, max-age=31536000, immutable",
+            )
+            region = os.environ["HOMEFARM_MEDIA_REGION"]
+            bucket = os.environ["HOMEFARM_MEDIA_BUCKET"]
+            result["annotatedImageUrl"] = f"https://{bucket}.s3.{region}.amazonaws.com/{key}"
+        except Exception as error:
+            current_app.logger.error("YOLO counted %s fruit; annotated image upload failed (%s)",
+                                     fruit_count, type(error).__name__)
+            result["annotatedImageStatus"] = "UPLOAD_FAILED"
+        return jsonify(result)
     except Exception as error:
         current_app.logger.error("Fruit inference failed (%s)", type(error).__name__)
         return jsonify(error="Fruit inference failed"), 502
