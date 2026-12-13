@@ -26,6 +26,25 @@ describe('AppController (e2e)', () => {
     await app.init();
   });
 
+  it('initializes missing platform settings and keeps subsequent edits', async () => {
+    const store = app.get(PlatformStore);
+    // Simulate a database provisioned without the singleton settings row.
+    const initial = store.get('settings', 'platform-settings');
+    initial.id = 'unused-test-settings';
+    const settings = () => request(app.getHttpServer()).get('/api/v1/admin/settings')
+      .set('Authorization', bearer('user-admin'));
+    await settings().expect(200).expect(({ body }) => {
+      expect(body).toMatchObject({ id: 'platform-settings', platformFeePercent: 18 });
+    });
+    await request(app.getHttpServer()).patch('/api/v1/admin/settings')
+      .set('Authorization', bearer('user-admin'))
+      .send({ diaryUpdatesPerWeek: 4 }).expect(200);
+    await settings().expect(200).expect(({ body }) => {
+      expect(body).toMatchObject({ id: 'platform-settings', diaryUpdatesPerWeek: 4 });
+    });
+    expect(store.list('settings').filter((item) => item.id === 'platform-settings')).toHaveLength(1);
+  });
+
   it('signs login tokens, upgrades legacy passwords and rotates refresh tokens', async () => {
     const api = request(app.getHttpServer());
     const login = await api.post('/api/v1/auth/login')
@@ -562,12 +581,33 @@ describe('AppController (e2e)', () => {
 
     await request(app.getHttpServer()).patch(receiptUrl)
       .set('Authorization', bearer('user-farmer')).expect(403);
+    const walletRequest = () => request(app.getHttpServer()).get('/api/v1/farmer/wallet')
+      .set('Authorization', bearer('user-farmer')).expect(200);
+    const financeRequest = () => request(app.getHttpServer()).get('/api/v1/admin/finance')
+      .set('Authorization', bearer('user-admin')).expect(200);
+    const walletBefore = await walletRequest();
+    const financeBefore = await financeRequest();
+    expect(walletBefore.body.entries.filter((entry: { orderId: string }) => entry.orderId === order.body.id)).toEqual([]);
     await request(app.getHttpServer()).patch(receiptUrl)
       .set('Authorization', bearer('user-customer')).expect(200);
     await request(app.getHttpServer()).patch(receiptUrl)
       .set('Authorization', bearer('user-customer')).expect(200);
     const completed = await request(app.getHttpServer()).get(orderUrl).set('Authorization', bearer('user-customer')).expect(200);
     expect(completed.body.status).toBe('COMPLETED');
+    const fee = Math.round(order.body.total * 18 / 100);
+    const farmerRevenue = order.body.total - fee;
+    const wallet = await walletRequest();
+    const orderEntries = wallet.body.entries.filter((entry: { orderId: string }) => entry.orderId === order.body.id);
+    expect(orderEntries).toHaveLength(2);
+    expect(orderEntries).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'ORDER_REVENUE', amount: farmerRevenue }),
+      expect.objectContaining({ type: 'PLATFORM_FEE', amount: fee }),
+    ]));
+    expect(wallet.body.balance).toBe(walletBefore.body.balance + farmerRevenue);
+    const paymentWallet = await request(app.getHttpServer()).get('/api/v1/farmer-wallet/user-farmer')
+      .set('Authorization', bearer('user-farmer')).expect(200);
+    expect(paymentWallet.body.balance).toBe(wallet.body.balance);
+    expect((await financeRequest()).body.platformRevenue).toBe(financeBefore.body.platformRevenue + fee);
 
     await request(app.getHttpServer()).post(`${orderUrl}/claim`)
       .set('Authorization', bearer('user-farmer')).send({ content: 'Hàng bị dập' }).expect(403);
@@ -694,20 +734,46 @@ describe('AppController (e2e)', () => {
   });
 
   it('allows farmer registration but requires admin approval before login', async () => {
-    const registration = await request(app.getHttpServer())
-      .post('/api/v1/auth/farmer/register')
-      .send({
+    const register = () => request(app.getHttpServer()).post('/api/v1/auth/farmer/register');
+    const profile = {
         name: 'Nông dân mới',
         email: 'new-farmer@homefarm.vn',
         password: 'secret123',
         phone: '0900000000',
         farmName: 'Vườn mới',
         region: 'Tiền Giang',
-      })
-      .expect(201);
+        address: 'Xã Tân Mỹ',
+        businessDescription: 'Trồng bưởi',
+        bankName: 'Ngân hàng demo',
+        bankAccountHolder: 'Nông dân mới',
+        bankAccountLast4: '1234',
+        policyVersion: 'demo-v1',
+    };
+    await register().send(profile).expect(400);
+    await register().send({ ...profile, acceptedPolicies: true, bankAccountLast4: '0123456789' }).expect(400);
+    await register().send({ ...profile, acceptedPolicies: true, licensePhoto: 'data:image/svg+xml;base64,PHN2Zz4=' }).expect(400);
+    const licensePhoto = 'data:image/jpeg;base64,' + Buffer.from([255, 216, 255, 224, 255, 217]).toString('base64');
+    const registration = await register().send({ ...profile, acceptedPolicies: true, licensePhoto }).expect(201);
+    expect(registration.body.partner).not.toHaveProperty('licensePhoto');
 
     expect(registration.body.user.role).toBe('FARMER');
     expect(registration.body.user.status).toBe('PENDING_APPROVAL');
+    const approval = await request(app.getHttpServer())
+      .get(`/api/v1/admin/approvals/${registration.body.approvalId}`)
+      .set('Authorization', bearer('user-admin')).expect(200);
+    expect(approval.body.licensePhoto).toBe(licensePhoto);
+    const queue = await request(app.getHttpServer()).get('/api/v1/admin/approvals')
+      .set('Authorization', bearer('user-admin')).expect(200);
+    expect(queue.body.data.find((item: { id: string }) => item.id === registration.body.approvalId))
+      .not.toHaveProperty('licensePhoto');
+    expect(approval.body.resource).toMatchObject({
+      address: 'Xã Tân Mỹ',
+      businessDescription: 'Trồng bưởi',
+      contactEmail: profile.email,
+      bankAccountLast4: '1234',
+      policyVersion: 'demo-v1',
+      policiesAcceptedAt: expect.any(String),
+    });
 
     await request(app.getHttpServer())
       .post('/api/v1/auth/login')
@@ -724,6 +790,52 @@ describe('AppController (e2e)', () => {
       .post('/api/v1/auth/login')
       .send({ email: 'new-farmer@homefarm.vn', password: 'secret123' })
       .expect(200);
+  });
+
+  it('records customer contact details and policy consent for the admin profile', async () => {
+    const api = request(app.getHttpServer());
+    const profile = {
+      name: 'Khách hàng mới',
+      email: 'new-customer@homefarm.vn',
+      phone: '0901234567',
+      region: 'Lâm Đồng',
+      address: 'Đường Hoa',
+      password: 'secret123',
+    };
+    await api.post('/api/v1/auth/register').send(profile).expect(400);
+    const created = await api.post('/api/v1/auth/register')
+      .send({ ...profile, policyVersion: 'customer-demo-v1', acceptedPolicies: true }).expect(201);
+    const path = `/api/v1/admin/users/${created.body.user.id}`;
+    const admin = bearer('user-admin');
+    const detail = await api.get(path).set('Authorization', admin).expect(200);
+    expect(detail.body).toMatchObject({
+      name: profile.name, phone: profile.phone, region: profile.region, address: profile.address,
+      policyVersion: 'customer-demo-v1', policiesAcceptedAt: expect.any(String),
+    });
+    expect(detail.body).not.toHaveProperty('password');
+    const updated = await api.patch(path).set('Authorization', admin)
+      .send({ address: 'Đường Mới', policyVersion: 'forged' }).expect(200);
+    expect(updated.body).toMatchObject({
+      address: 'Đường Mới', policyVersion: 'customer-demo-v1', policiesAcceptedAt: detail.body.policiesAcceptedAt,
+    });
+  });
+
+  it('limits customer management to registered customers and supports deactivation', async () => {
+    const api = request(app.getHttpServer());
+    const admin = bearer('user-admin');
+    const users = await api.get('/api/v1/admin/users').set('Authorization', admin).expect(200);
+    expect(users.body.data.map((user: { id: string }) => user.id)).toEqual(['user-customer']);
+    await api.post('/api/v1/admin/users').set('Authorization', admin)
+      .send({ name: 'Tạo hộ', email: 'new@homefarm.vn', role: 'CUSTOMER' }).expect(400);
+    await api.patch('/api/v1/admin/users/user-farmer').set('Authorization', admin)
+      .send({ status: 'INACTIVE' }).expect(404);
+    await api.patch('/api/v1/admin/users/user-customer').set('Authorization', admin)
+      .send({ name: 'Khách hàng đã cập nhật', status: 'INACTIVE' }).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ status: 'INACTIVE', name: 'Khách hàng đã cập nhật' }));
+    await api.get('/api/v1/auth/me').set('Authorization', bearer('user-customer')).expect(401);
+    await api.patch('/api/v1/admin/users/user-customer').set('Authorization', admin)
+      .send({ status: 'ACTIVE' }).expect(200);
+    await api.get('/api/v1/auth/me').set('Authorization', bearer('user-customer')).expect(200);
   });
 
   it('only lets Super Admin create admins and assign permissions', async () => {

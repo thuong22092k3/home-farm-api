@@ -1,4 +1,5 @@
 import { matchesListSearch } from '../../platform/list-search.js';
+import { farmerWalletBalance } from '../../platform/events/domain-events.js';
 import { withHarvestProgress } from '../logistics/order-harvest-progress.js';
 import { FarmerScope } from './farmer-scope.js';
 import { Paginated } from '../../platform/pagination.js';
@@ -595,7 +596,7 @@ export class FarmerPortalController extends FarmerScope {
   wallet(@CurrentUser() farmer: Entity) {
     const entries = this.store.list('walletEntries', { farmerId: farmer.id }).filter((item) => item.farmerId === farmer.id);
     return {
-      balance: entries.reduce((sum, item) => sum + Number(item.amount), 0),
+      balance: farmerWalletBalance(entries),
       entries: entries.map((entry) => {
         const order = this.store.findOne('orders', (item) => item.id === entry.orderId);
         return { ...entry, orderCode: order?.orderCode ?? order?.code };

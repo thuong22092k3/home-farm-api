@@ -1,6 +1,7 @@
 import { Paginated } from '../../platform/pagination.js';
 import {
   BadRequestException,
+  NotFoundException,
   Body,
   Controller,
   Get,
@@ -68,13 +69,13 @@ export class AdminPortalController {
   @Paginated('admin-portal.users')
   @RequirePermissions('USERS_READ')
   users(@Query() query: Record<string, string>) {
-    return this.store.list('users', query).map(publicUser);
+    return this.store.list('users', { ...query, role: 'CUSTOMER' }).map(publicUser);
   }
 
   @Get('users/:id')
   @RequirePermissions('USERS_READ')
   user(@Param('id') id: string) {
-    const user = this.store.get('users', id);
+    const user = this.customerAccount(id);
     return {
       ...publicUser(user),
       orders: this.store.list('orders', { customerId: id }),
@@ -84,22 +85,8 @@ export class AdminPortalController {
 
   @Post('users')
   @RequirePermissions('USERS_WRITE')
-  createUser(
-    @Body() body: Record<string, unknown>,
-    @CurrentUser() actor: Entity,
-  ) {
-    this.store.requireFields(body, ['name', 'email', 'role']);
-    if (['ADMIN', 'SUPER_ADMIN'].includes(String(body.role))) {
-      throw new BadRequestException(
-        'Admin accounts can only be created by Super Admin',
-      );
-    }
-    const user = this.store.create('users', {
-      ...body,
-      status: body.status ?? 'ACTIVE',
-    });
-    this.store.audit(actor.id, 'CREATE', 'USER', user.id, { role: user.role });
-    return publicUser(user);
+  createUser() {
+    throw new BadRequestException('Khách hàng và nhà vườn tự đăng ký tài khoản.');
   }
 
   @Patch('users/:id')
@@ -109,25 +96,44 @@ export class AdminPortalController {
     @Body() body: Record<string, unknown>,
     @CurrentUser() actor: Entity,
   ) {
-    const current = this.store.get('users', id);
-    if (['ADMIN', 'SUPER_ADMIN'].includes(String(current.role))) {
-      throw new BadRequestException(
-        'Admin accounts can only be managed by Super Admin',
-      );
+    this.customerAccount(id);
+    const changes: Record<string, string> = {};
+    for (const [field, maxLength] of [['name', 180], ['phone', 180], ['region', 180], ['address', 240]] as const) {
+      const value = body[field];
+      if (value === undefined) continue;
+      if (typeof value !== 'string' || value.length > maxLength || (field === 'name' && !value.trim()))
+        throw new BadRequestException('Thông tin hồ sơ khách hàng không hợp lệ.');
+      changes[field] = value.trim();
     }
-    if (['ADMIN', 'SUPER_ADMIN'].includes(String(body.role))) {
-      throw new BadRequestException('Cannot promote a user to Admin here');
+    if (body.status !== undefined) {
+      if (body.status !== 'ACTIVE' && body.status !== 'INACTIVE')
+        throw new BadRequestException('Trạng thái tài khoản không hợp lệ.');
+      changes.status = body.status;
     }
-    const user = this.store.update('users', id, body);
-    this.store.audit(actor.id, 'UPDATE', 'USER', id, body);
+    if (!Object.keys(changes).length)
+      throw new BadRequestException('Chọn thông tin khách hàng cần cập nhật.');
+    const user = this.store.update('users', id, changes);
+    this.store.audit(actor.id, 'UPDATE', 'USER', id, changes);
     return publicUser(user);
+  }
+
+  private customerAccount(id: string) {
+    const user = this.store.get('users', id);
+    if (user.role !== 'CUSTOMER')
+      throw new NotFoundException('Không tìm thấy tài khoản khách hàng.');
+    return user;
   }
 
   @Get('partners')
   @Paginated('admin-portal.partners')
   @RequirePermissions('PARTNERS_READ')
   partners(@Query() query: Record<string, string>) {
-    return this.store.list('partners', query);
+    const farms = this.store.list('farms');
+    return this.store.list('partners', query).map((partner) => ({
+      ...partner,
+      farmCount: farms.filter((farm) => farm.partnerId === partner.id ||
+        (!farm.partnerId && Boolean(partner.ownerId) && farm.farmerId === partner.ownerId)).length,
+    }));
   }
 
   @Get('partners/owners')
@@ -193,10 +199,11 @@ export class AdminPortalController {
   @Get('approvals/:id')
   @RequirePermissions('APPROVALS_MANAGE')
   approval(@Param('id') id: string) {
-    return this.describeApproval(this.store.get('approvals', id));
+    return this.describeApproval(this.store.get('approvals', id), true);
   }
 
-  private describeApproval(approval: Entity) {
+  private describeApproval(approval: Entity, includeLicense = false) {
+    const { licensePhoto, ...summary } = approval;
     const collections: Record<string, Collection> = {
       PLOT: 'plots', PARTNER: 'partners', FARMER_REGISTRATION: 'partners',
       PLAN: 'plans', LIVESTREAM: 'liveStreams',
@@ -223,7 +230,8 @@ export class AdminPortalController {
       : undefined;
     const submitter = this.store.findOne('users', (item) => item.id === approval.submittedBy);
     return {
-      ...approval,
+      ...summary,
+      ...(includeLicense && type === 'FARMER_REGISTRATION' && licensePhoto ? { licensePhoto } : {}),
       subject: resource ? resource.name ?? resource.cropType ?? resource.title : undefined,
       submitterName: submitter?.name,
       resource: resource ? {
@@ -232,6 +240,20 @@ export class AdminPortalController {
         address: farm?.address ?? partner?.address ?? resource.address,
         ownerName: owner?.name,
         farmName: farm?.name ?? partner?.name,
+        ...(type === 'FARMER_REGISTRATION' && partner ? {
+          partnerType: partner.type,
+          legalName: partner.legalName,
+          registrationNumber: partner.registrationNumber,
+          businessDescription: partner.businessDescription,
+          contactRole: partner.contactRole,
+          contactPhone: owner?.phone,
+          contactEmail: owner?.email,
+          bankName: partner.bankName,
+          bankAccountHolder: partner.bankAccountHolder,
+          bankAccountLast4: partner.bankAccountLast4,
+          policyVersion: partner.policyVersion,
+          policiesAcceptedAt: partner.policiesAcceptedAt,
+        } : {}),
         parentLotName: parent?.name ?? parent?.cropType,
         season: resource.season,
         price: resource.price,
@@ -420,6 +442,9 @@ export class AdminPortalController {
   @RequirePermissions('REVENUE_MANAGE')
   revenue() {
     return {
+      platformRevenue: this.store.list('walletEntries')
+        .filter((item) => item.type === 'PLATFORM_FEE')
+        .reduce((sum, item) => sum + Number(item.amount), 0),
       campaigns: this.store.list('campaigns'),
       plans: this.store.list('plans'),
       marketListings: this.store.list('marketListings'),
@@ -508,22 +533,26 @@ export class AdminPortalController {
     const orders = this.store.list('orders');
     const completed = orders.filter((item) => item.status === 'COMPLETED');
     const reviews = this.store.list('reviews');
-    const promoters = reviews.filter(
+    const scoredReviews = reviews.filter((review) =>
+      typeof review.npsScore === 'number' && review.npsScore >= 0 && review.npsScore <= 10);
+    const promoters = scoredReviews.filter(
       (item) => Number(item.npsScore) >= 9,
     ).length;
-    const detractors = reviews.filter(
+    const detractors = scoredReviews.filter(
       (item) => Number(item.npsScore) <= 6,
     ).length;
     return {
-      subscriptions: this.store.list('contracts', { status: 'ACTIVE' }).length,
+      subscriptions: this.store.list('contracts', { status: 'ACTIVE' })
+        .filter((contract) => orders.some((order) => order.id === contract.orderId &&
+          !['COMPLETED', 'CANCELLED', 'REFUNDED'].includes(String(order.status)))).length,
       completionRate: orders.length ? completed.length / orders.length : 0,
       averageRating: reviews.length
         ? reviews.reduce((sum, item) => sum + Number(item.rating), 0) /
           reviews.length
-        : 0,
-      nps: reviews.length
-        ? ((promoters - detractors) / reviews.length) * 100
-        : 0,
+        : null,
+      nps: scoredReviews.length
+        ? ((promoters - detractors) / scoredReviews.length) * 100
+        : null,
       diaryUpdateCount: this.store.list('diaries').length,
       passedQualityChecks: this.store.list('qualityChecks', {
         result: 'PASSED',
@@ -534,7 +563,7 @@ export class AdminPortalController {
   @Get('settings')
   @RequirePermissions('SETTINGS_MANAGE')
   settings() {
-    return this.store.get('settings', 'platform-settings');
+    return this.store.platformSettings();
   }
 
   @Patch('settings')
@@ -543,8 +572,9 @@ export class AdminPortalController {
     @Body() body: Record<string, unknown>,
     @CurrentUser() actor: Entity,
   ) {
-    const settings = this.store.update('settings', 'platform-settings', body);
-    this.store.audit(actor.id, 'UPDATE', 'SETTINGS', settings.id, body);
+    const { id, createdAt } = this.store.platformSettings();
+    const settings = this.store.update('settings', id, { ...body, id, createdAt });
+    this.store.audit(actor.id, 'UPDATE', 'SETTINGS', id, body);
     return settings;
   }
 
@@ -569,6 +599,7 @@ export class AdminPortalController {
           this.store.create('farms', {
             name: partner.name,
             region: partner.region,
+            address: partner.address,
             certifications: partner.certifications ?? [],
             farmerId: approval.resourceId,
             partnerId: partner.id,

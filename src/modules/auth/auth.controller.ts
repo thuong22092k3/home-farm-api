@@ -32,16 +32,38 @@ export class AuthController {
   @Post('register')
   @Header('Cache-Control', 'no-store')
   async register(@Body() body: Record<string, unknown>) {
-    this.store.requireFields(body, ['name', 'email', 'password']);
-    const password = await hashPassword(this.password(body.password));
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+    if (!name || name.length > 180)
+      throw new BadRequestException('Nhập họ và tên, tối đa 180 ký tự.');
+    const phoneDigits = phone.replace(/\D/g, '').length;
+    if (!/^\+?[0-9][0-9 .()-]{6,24}$/.test(phone) || phoneDigits < 8 || phoneDigits > 15)
+      throw new BadRequestException('Nhập số điện thoại hợp lệ.');
+    if (body.policyVersion !== 'customer-demo-v1' || body.acceptedPolicies !== true)
+      throw new BadRequestException('Xác nhận điều khoản và chính sách hiện hành trước khi đăng ký.');
+    const addressFields: Record<string, string> = {};
+    for (const [field, max] of [['region', 180], ['address', 240]] as const) {
+      const value = body[field];
+      if (value === undefined) continue;
+      if (typeof value !== 'string' || value.length > max)
+        throw new BadRequestException('Tỉnh/thành hoặc địa chỉ không hợp lệ.');
+      if (value.trim()) addressFields[field] = value.trim();
+    }
+    const inputPassword = this.password(body.password);
+    if (inputPassword.length < 8)
+      throw new BadRequestException('Mật khẩu cần ít nhất 8 ký tự.');
     const email = this.email(body.email);
+    const password = await hashPassword(inputPassword);
     if (this.store.findOne('users', (user) => this.sameEmail(user.email, email) && user.role === 'CUSTOMER'))
       throw new BadRequestException('Email already exists');
     const user = this.store.create('users', {
-      name: body.name,
+      name,
       email,
       password,
-      phone: body.phone,
+      phone,
+      ...addressFields,
+      policyVersion: body.policyVersion,
+      policiesAcceptedAt: new Date().toISOString(),
       role: 'CUSTOMER',
       status: 'ACTIVE',
     });
@@ -58,6 +80,11 @@ export class AuthController {
       'farmName',
       'region',
     ]);
+    const partnerType = body.partnerType === 'HTX' ? 'COOPERATIVE' : body.partnerType ?? 'FARM';
+    if (partnerType !== 'FARM' && partnerType !== 'COOPERATIVE')
+      throw new BadRequestException('Loại đối tác không hợp lệ.');
+    const profile = this.farmerProfile(body);
+    const licensePhoto = this.licensePhoto(body.licensePhoto);
     const password = await hashPassword(this.password(body.password));
     const email = this.email(body.email);
     if (this.store.findOne('users', (user) => this.sameEmail(user.email, email) && user.role === 'FARMER'))
@@ -72,9 +99,10 @@ export class AuthController {
     });
     const partner = this.store.create('partners', {
       name: body.farmName,
-      type: body.partnerType ?? 'FARM',
+      type: partnerType,
       ownerId: farmer.id,
       region: body.region,
+      ...profile,
       legalDocuments: body.legalDocuments ?? [],
       certifications: body.certifications ?? [],
       status: 'PENDING_APPROVAL',
@@ -85,6 +113,7 @@ export class AuthController {
       partnerId: partner.id,
       submittedBy: farmer.id,
       status: 'PENDING',
+      ...(licensePhoto ? { licensePhoto } : {}),
     });
     return {
       user: publicUser(farmer),
@@ -92,6 +121,58 @@ export class AuthController {
       approvalId: approval.id,
       message: 'Farmer registration is waiting for admin approval',
     };
+  }
+
+  private farmerProfile(body: Record<string, unknown>) {
+    const fields = {
+      address: 240,
+      legalName: 180,
+      registrationNumber: 50,
+      businessDescription: 500,
+      contactRole: 100,
+      bankName: 120,
+      bankAccountHolder: 180,
+      bankAccountLast4: 4,
+    };
+    if (body.policyVersion === undefined && body.licensePhoto === undefined &&
+        Object.keys(fields).every((key) => body[key] === undefined))
+      return {};
+    if (body.policyVersion !== 'demo-v1' || body.acceptedPolicies !== true)
+      throw new BadRequestException('Xác nhận bộ điều khoản và chính sách hiện hành trước khi gửi hồ sơ.');
+    const profile: Record<string, unknown> = {
+      policyVersion: body.policyVersion,
+      policiesAcceptedAt: new Date().toISOString(),
+    };
+    for (const [key, limit] of Object.entries(fields)) {
+      const value = body[key];
+      if (value === undefined) continue;
+      if (typeof value !== 'string' || value.length > limit)
+        throw new BadRequestException('Thông tin hồ sơ không hợp lệ.');
+      if (value.trim()) profile[key] = value.trim();
+    }
+    this.store.requireFields(profile, ['address', 'businessDescription']);
+    if (profile.bankName || profile.bankAccountHolder || profile.bankAccountLast4) {
+      this.store.requireFields(profile, ['bankName', 'bankAccountHolder', 'bankAccountLast4']);
+      if (!/^\d{4}$/.test(String(profile.bankAccountLast4)))
+        throw new BadRequestException('Chỉ nhập 4 số cuối tài khoản ngân hàng.');
+    }
+    return profile;
+  }
+
+  private licensePhoto(value: unknown) {
+    if (value === undefined) return;
+    const prefix = 'data:image/jpeg;base64,';
+    const maxBytes = 64 * 1024;
+    if (typeof value === 'string' && value.startsWith(prefix) &&
+        value.length <= prefix.length + 4 * Math.ceil(maxBytes / 3)) {
+      const encoded = value.slice(prefix.length);
+      const photo = Buffer.from(encoded, 'base64');
+      if (photo.length >= 5 && photo.length <= maxBytes && photo.toString('base64') === encoded &&
+          photo[0] === 0xff && photo[1] === 0xd8 && photo[2] === 0xff &&
+          photo[photo.length - 2] === 0xff && photo[photo.length - 1] === 0xd9)
+        return value;
+    }
+    throw new BadRequestException('Ảnh giấy phép phải là JPEG, tối đa 64 KB sau khi nén.');
   }
 
   @Post('login')

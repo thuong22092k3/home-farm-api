@@ -338,6 +338,7 @@ export class CommerceController {
         adoptedTreeIds: farmPlots.filter((tree) => tree.parentPlotId === plot.id && tree.status === 'AVAILABLE').map((tree) => tree.id),
       } : {}),
       planId: plan.id,
+      planName: plan.name,
       fulfillmentMethod: body.fulfillmentMethod,
       total,
       status: 'PENDING_PAYMENT',
@@ -370,7 +371,7 @@ export class CommerceController {
       if (payment.status === 'PENDING')
         this.store.update('payments', payment.id, { status: 'CANCELLED' });
     }
-    return this.store.update('orders', id, { planId: plan.id, total });
+    return this.store.update('orders', id, { planId: plan.id, planName: plan.name, total });
   }
 
   @Get('orders')
@@ -378,11 +379,15 @@ export class CommerceController {
   @Paginated('commerce.orders')
   orders(@Query() query: Record<string, string>, @CurrentUser() actor: Entity) {
     const { q, orderView, ...filters } = query;
+    const planNames = new Map(this.store.list('plans').map((plan) => [plan.id, plan.name]));
     return this.store
       .list('orders', filters)
       .filter((order) => this.canReadOrder(order, actor))
       .filter((order) => matchesListSearch(q, order.id, order.orderCode, order.code))
-      .map((order) => withHarvestProgress(this.store, order))
+      .map((order) => withHarvestProgress(this.store, {
+        ...order,
+        planName: order.planName ?? planNames.get(String(order.planId)),
+      }))
       .filter((order) => {
         if (orderView === 'completed') return order.status === 'COMPLETED';
         if (orderView === 'handover') {
@@ -412,7 +417,9 @@ export class CommerceController {
     const order = this.store.get('orders', id);
     if (!this.canReadOrder(order, actor))
       throw new ForbiddenException('Access to this order is denied');
-    return withHarvestProgress(this.store, order);
+    const planName = order.planName ??
+      this.store.findOne('plans', (plan) => plan.id === order.planId)?.name;
+    return withHarvestProgress(this.store, { ...order, planName });
   }
   @Get('orders/:id/conversation')
   @UseGuards(PortalAuthGuard)
@@ -664,9 +671,11 @@ export class CommerceController {
   @UseGuards(PortalAuthGuard)
   @Paginated('commerce.contracts')
   contracts(@Query() query: Record<string, string>, @CurrentUser() actor: Entity) {
-    const allowedOrders = new Set(this.store.list('orders')
-      .filter((order) => this.canReadOrder(order, actor)).map((order) => order.id));
-    return this.store.list('contracts', query).filter((contract) =>
-      typeof contract.orderId === 'string' && allowedOrders.has(contract.orderId));
+    const allowedOrders = new Map(this.store.list('orders')
+      .filter((order) => this.canReadOrder(order, actor)).map((order) => [order.id, order]));
+    return this.store.list('contracts', query).flatMap((contract) => {
+      const order = allowedOrders.get(String(contract.orderId));
+      return order ? [{ ...contract, customerId: order.customerId, orderStatus: order.status }] : [];
+    });
   }
 }

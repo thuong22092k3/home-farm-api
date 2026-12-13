@@ -10,6 +10,16 @@ import { randomUUID } from 'node:crypto';
 import { hashPassword } from './auth/credentials.js';
 import { paginationKeys } from './pagination.js';
 import { ADMIN_PERMISSIONS, Entity, now, orderInventoryPlotIds } from './domain.js';
+import { PLATFORM_FEE_PERCENT } from './events/domain-events.js';
+
+const PLATFORM_SETTINGS_ID = 'platform-settings';
+const platformSettingsDefaults = {
+  platformFeePercent: PLATFORM_FEE_PERCENT,
+  payoutCycle: 'WEEKLY',
+  diaryUpdatesPerWeek: 3,
+  iotTemperatureMax: 35,
+  iotSoilMoistureMin: 35,
+};
 
 export type Collection =
   | 'users'
@@ -164,13 +174,7 @@ export class PlatformStore {
       }),
     ]);
     this.data.set('settings', [
-      base('platform-settings', {
-        platformFeePercent: 10,
-        payoutCycle: 'WEEKLY',
-        diaryUpdatesPerWeek: 3,
-        iotTemperatureMax: 35,
-        iotSoilMoistureMin: 35,
-      }),
+      base(PLATFORM_SETTINGS_ID, platformSettingsDefaults),
     ]);
     for (const name of [
       'liveStreams',
@@ -243,6 +247,11 @@ export class PlatformStore {
     await this.postgres.transaction((client) =>
       this.postgres.save(client, records, new Map(), true),
     );
+  }
+
+  platformSettings() {
+    return this.findOne('settings', (item) => item.id === PLATFORM_SETTINGS_ID) ??
+      this.create('settings', { ...platformSettingsDefaults, id: PLATFORM_SETTINGS_ID });
   }
 
   findUser(id: string) {
