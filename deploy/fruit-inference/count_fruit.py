@@ -19,11 +19,16 @@ def load_session(model_path):
     return ort.InferenceSession(model_path, options, providers=["CPUExecutionProvider"])
 
 
-def count(model_path, data):
+def analyze(model_path, data):
     with Image.open(io.BytesIO(data)) as source:
-        image = ImageOps.contain(ImageOps.exif_transpose(source).convert("RGB"), (SIZE, SIZE))
+        original = ImageOps.exif_transpose(source).convert("RGB")
+    original.thumbnail((2048, 2048))
+    image = ImageOps.contain(original, (SIZE, SIZE))
+    scale = min(SIZE / original.width, SIZE / original.height)
+    offset_x = (SIZE - image.width) // 2
+    offset_y = (SIZE - image.height) // 2
     canvas = Image.new("RGB", (SIZE, SIZE), (114, 114, 114))
-    canvas.paste(image, ((SIZE - image.width) // 2, (SIZE - image.height) // 2))
+    canvas.paste(image, (offset_x, offset_y))
     tensor = np.asarray(canvas, dtype=np.float32).transpose(2, 0, 1)[None] / 255
     session = load_session(model_path)
     output = session.run(None, {session.get_inputs()[0].name: tensor})[0]
@@ -36,15 +41,32 @@ def count(model_path, data):
     mins, maxes = centers - half_sizes, centers + half_sizes
     areas = selected[:, 2] * selected[:, 3]
     remaining = np.argsort(-selected[:, 4])
-    detected = 0
+    boxes = []
     while remaining.size:
         best, rest = remaining[0], remaining[1:]
         intersection = np.maximum(0, np.minimum(maxes[best], maxes[rest]) -
                                   np.maximum(mins[best], mins[rest])).prod(axis=1)
         overlap = intersection / np.maximum(areas[best] + areas[rest] - intersection, 1e-6)
         remaining = rest[overlap <= 0.45]
-        detected += 1
-    return detected
+        boxes.append((mins[best], maxes[best]))
+
+    from PIL import ImageDraw
+
+    draw = ImageDraw.Draw(original)
+    for minimum, maximum in boxes:
+        left = max(0, min(original.width - 1, round((minimum[0] - offset_x) / scale)))
+        top = max(0, min(original.height - 1, round((minimum[1] - offset_y) / scale)))
+        right = max(0, min(original.width - 1, round((maximum[0] - offset_x) / scale)))
+        bottom = max(0, min(original.height - 1, round((maximum[1] - offset_y) / scale)))
+        if right > left and bottom > top:
+            draw.rectangle((left, top, right, bottom), outline=(40, 220, 70), width=max(2, original.width // 500))
+    output = io.BytesIO()
+    original.save(output, format="JPEG", quality=88, optimize=True)
+    return len(boxes), output.getvalue()
+
+
+def count(model_path, data):
+    return analyze(model_path, data)[0]
 
 
 if __name__ == "__main__":
