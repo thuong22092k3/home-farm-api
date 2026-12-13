@@ -44,12 +44,22 @@ export async function countDiaryFruit(image: string) {
         signal: AbortSignal.timeout(55_000),
       });
       if (!response.ok) throw new Error('Online fruit analysis failed');
-      const { fruitCount, annotatedImageUrl } = await response.json();
+      const { fruitCount, annotatedImageUrl, annotatedImageStatus } = await response.json();
       if (!Number.isSafeInteger(fruitCount) || fruitCount < 0 || fruitCount > 100_000)
         throw new Error('Invalid fruit count');
-      if (typeof annotatedImageUrl !== 'string' || !isPublicFruitImage(new URL(annotatedImageUrl)))
+      if (annotatedImageUrl !== undefined &&
+          (typeof annotatedImageUrl !== 'string' || !isPublicFruitImage(new URL(annotatedImageUrl))))
         throw new Error('Invalid annotated fruit image');
-      return { aiAnalysisStatus: 'COMPLETED', fruitCount, model: fruitModel, fruitCountImageUrl: image, annotatedImageUrl };
+      return {
+        aiAnalysisStatus: 'COMPLETED',
+        fruitCount,
+        model: fruitModel,
+        fruitCountImageUrl: image,
+        ...(annotatedImageUrl ? { annotatedImageUrl } : {}),
+        ...(!annotatedImageUrl
+          ? { annotatedImageStatus: annotatedImageStatus === 'UPLOAD_FAILED' ? 'UPLOAD_FAILED' : 'NOT_RETURNED' }
+          : {}),
+      };
     }
     if (!model) throw new Error('Missing local model');
     const signal = AbortSignal.timeout(8000);
