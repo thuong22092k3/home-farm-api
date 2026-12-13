@@ -1,6 +1,8 @@
 import type { Entity } from '../domain.js';
 import type { PlatformStore } from '../platform-store.service.js';
 
+export const PLATFORM_FEE_PERCENT = 18;
+
 export type EventPayloads = {
   'payment.succeeded.v1': {
     orderId: string;
@@ -67,18 +69,32 @@ export function recordFulfillment(
   codCollected: boolean,
 ) {
   if (order.status !== 'FULFILLING') return false;
+  const total = Number(order.total);
+  const platformFee = Math.round(total * PLATFORM_FEE_PERCENT / 100);
+  const plot = store.get('plots', String(order.plotId));
+  const farm = store.get('farms', String(plot.farmId));
   store.update('orders', order.id, {
     status: 'COMPLETED',
     completedAt,
     ...(codCollected ? { paymentStatus: 'PAID', paidAt: completedAt } : {}),
   });
-  const plot = store.get('plots', String(order.plotId));
-  const farm = store.get('farms', String(plot.farmId));
   store.create('walletEntries', {
     farmerId: farm.farmerId,
     orderId: order.id,
-    amount: Number(order.total) * 0.85,
+    amount: total - platformFee,
     type: 'ORDER_REVENUE',
   });
+  store.create('walletEntries', {
+    farmerId: farm.farmerId,
+    orderId: order.id,
+    amount: platformFee,
+    type: 'PLATFORM_FEE',
+  });
   return true;
+}
+
+export function farmerWalletBalance(entries: Entity[]) {
+  // Platform fees are shown for reconciliation. ORDER_REVENUE is already net.
+  return entries.reduce((balance, entry) =>
+    entry.type === 'PLATFORM_FEE' ? balance : balance + Number(entry.amount), 0);
 }

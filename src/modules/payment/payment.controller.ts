@@ -1,4 +1,4 @@
-import { emit, recordPayment } from '../../platform/events/domain-events.js';
+import { emit, farmerWalletBalance, recordPayment } from '../../platform/events/domain-events.js';
 import { Paginated } from '../../platform/pagination.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import QRCode from 'qrcode';
@@ -495,10 +495,11 @@ export class PaymentController {
     const allowed = actor.role === 'FARMER' ? actor.id === farmerId :
       Array.isArray(actor.permissions) && actor.permissions.includes('FINANCE_MANAGE');
     if (!allowed) throw new ForbiddenException('Access to this wallet is denied');
-    const entries = this.store.list('walletEntries', { farmerId });
+    const entries = this.store.list('walletEntries', { farmerId })
+      .filter((entry) => entry.farmerId === farmerId);
     return {
       farmerId,
-      balance: entries.reduce((sum, item) => sum + Number(item.amount), 0),
+      balance: farmerWalletBalance(entries),
       entries,
       payouts: this.store.list('payouts', { farmerId }),
     };

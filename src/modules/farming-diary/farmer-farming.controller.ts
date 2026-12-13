@@ -1,3 +1,4 @@
+import { matchesListSearch } from '../../platform/list-search.js';
 import { notifyFruitCountConfirmed } from '../../platform/events/diary-notification.js';
 import { isFruitImage, supportsFruitCount } from './count-diary-fruit.js';
 import { createMediaUpload } from './public-media.js';
@@ -61,14 +62,17 @@ export class FarmerFarmingController extends FarmerScope {
     @CurrentUser() farmer: Entity,
     @Query() query: Record<string, string>,
   ) {
-    const { plotId, ...filters } = query;
+    const { plotId, orderId, q, syncStatus, ...filters } = query;
     const plots = new Map(this.farmerPlots(farmer.id).map((plot) => [plot.id, plot]));
     return this.store.list('diaries', { ...filters, farmerId: farmer.id })
-      .filter((diary) => !plotId || diary.plotId === plotId)
-      .map((diary) => {
+      .filter((diary) => diary.farmerId === farmer.id &&
+        (!plotId || diary.plotId === plotId) && (!orderId || diary.orderId === orderId) &&
+        (!syncStatus || diary.syncStatus === syncStatus))
+      .map((diary): Entity => {
         const plot = plots.get(String(diary.plotId));
         return { ...diary, plotName: plot?.name ?? plot?.cropType };
-      });
+      })
+      .filter((diary) => matchesListSearch(q, diary.id, diary.description, diary.plotName, diary.orderId));
   }
 
   @Post('journal')
@@ -129,15 +133,18 @@ export class FarmerFarmingController extends FarmerScope {
 
   @Get('ai')
   @Paginated('farmer-portal.ai')
-  ai(@CurrentUser() farmer: Entity) {
-    const plotIds = new Set(this.farmerPlots(farmer.id).map((item) => item.id));
+  ai(@CurrentUser() farmer: Entity, @Query() query: Record<string, string>) {
+    const plots = new Map(this.farmerPlots(farmer.id).map((item) => [item.id, item]));
     return this.store
       .list('diaries')
       .filter(
         (item) =>
-          plotIds.has(String(item.plotId)) &&
-          typeof item.fruitCountImageUrl === 'string',
-      );
+          plots.has(String(item.plotId)) &&
+          typeof item.fruitCountImageUrl === 'string' &&
+          (!query.aiAnalysisStatus || item.aiAnalysisStatus === query.aiAnalysisStatus) &&
+          matchesListSearch(query.q, item.id, item.orderId, item.description, plots.get(String(item.plotId))?.name),
+      )
+      .map((item) => ({ ...item, plotName: plots.get(String(item.plotId))?.name }));
   }
 
   @Get('journal/:id')

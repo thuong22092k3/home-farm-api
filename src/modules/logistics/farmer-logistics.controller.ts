@@ -47,6 +47,7 @@ export class FarmerLogisticsController extends FarmerScope {
           ...harvest,
           shipmentId: order?.shipmentId,
           orderStatus: order?.status,
+          orderCode: order?.orderCode ?? order?.code,
           plotName: plot?.name ?? plot?.cropType,
         };
       }),
