@@ -1,4 +1,5 @@
 import { matchesListSearch } from '../../platform/list-search.js';
+import { orderLocation } from '../../platform/order-location.js';
 import { withHarvestProgress } from '../logistics/order-harvest-progress.js';
 import { Paginated } from '../../platform/pagination.js';
 import {
@@ -419,7 +420,11 @@ export class CommerceController {
       throw new ForbiddenException('Access to this order is denied');
     const planName = order.planName ??
       this.store.findOne('plans', (plan) => plan.id === order.planId)?.name;
-    return withHarvestProgress(this.store, { ...order, planName });
+    return withHarvestProgress(this.store, {
+      ...order,
+      planName,
+      ...orderLocation(order, this.store.list('plots'), this.store.list('farms')),
+    });
   }
   @Get('orders/:id/conversation')
   @UseGuards(PortalAuthGuard)
