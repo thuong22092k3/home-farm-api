@@ -3,6 +3,7 @@ import { farmerWalletBalance } from '../../platform/events/domain-events.js';
 import { withHarvestProgress } from '../logistics/order-harvest-progress.js';
 import { FarmerScope } from './farmer-scope.js';
 import { Paginated } from '../../platform/pagination.js';
+import { orderLocation } from '../../platform/order-location.js';
 import {
   BadRequestException,
   Body,
@@ -101,21 +102,29 @@ export class FarmerPortalController extends FarmerScope {
     @Query() query: Record<string, string>,
   ): Entity[] {
     const { plotId, q, status, ...filters } = query;
-    const plots = new Map(this.farmerPlots(farmer.id).map((plot) => [plot.id, plot]));
+    const plotRecords = this.farmerPlots(farmer.id);
+    const plots = new Map(plotRecords.map((plot) => [plot.id, plot]));
+    const farms = this.farmerFarms(farmer.id);
     return this.store.list('orders', filters).flatMap((order) => {
       const plot = plots.get(orderJournalPlotId(order));
       if (!plot || (plotId && plotId !== plot.id && !orderInventoryPlotIds(order).includes(plotId)) ||
           (status && order.status !== status)) return [];
       const plotName = plot.name ?? plot.cropType;
       const customerName = this.store.findOne('users', (item) => item.id === order.customerId)?.name;
-      if (!matchesListSearch(q, order.id, order.orderCode, order.code, plotName, customerName)) return [];
+      const location = orderLocation(order, plotRecords, farms, false);
+      if (!matchesListSearch(q, order.id, order.orderCode, order.code, plotName, customerName,
+        location.farmName, location.lotNames.join(' '))) return [];
       return [{
         ...order,
         plotName,
         customerName,
+        ...location,
         ...(order.adoptionKind === 'TREE_GROUP' ? {
           adoptedTrees: orderInventoryPlotIds(order).map((id) => ({
-            id, name: plots.get(id)?.name ?? plots.get(id)?.cropType ?? id,
+            id,
+            name: plots.get(id)?.name ?? plots.get(id)?.cropType ?? id,
+            lotId: plots.get(id)?.parentPlotId,
+            lotName: plots.get(String(plots.get(id)?.parentPlotId))?.name ?? plots.get(String(plots.get(id)?.parentPlotId))?.cropType,
           })),
         } : {}),
       }];
@@ -134,17 +143,13 @@ export class FarmerPortalController extends FarmerScope {
   order(@Param('id') id: string, @CurrentUser() farmer: Entity) {
     const order = this.store.get('orders', id);
     this.assertOwnsPlot(farmer.id, String(order.plotId));
+    const plotRecords = this.farmerPlots(farmer.id);
+    const farms = this.farmerFarms(farmer.id);
     return {
       ...withHarvestProgress(this.store, order),
       customerName: this.store.findOne('users', (item) => item.id === order.customerId)?.name,
-      plot: this.store.get('plots', orderJournalPlotId(order)),
-      ...(order.adoptionKind === 'TREE_GROUP' ? {
-        adoptedTrees: orderInventoryPlotIds(order).map((id) => {
-          const tree = this.store.get('plots', id);
-          const lot = this.store.get('plots', String(tree.parentPlotId));
-          return { id, name: tree.name, cropType: tree.cropType, lotName: lot.name ?? lot.cropType };
-        }),
-      } : {}),
+      plot: plotRecords.find((plot) => plot.id === orderJournalPlotId(order)),
+      ...orderLocation(order, plotRecords, farms),
       payment: this.store.findOne('payments', (item) => item.orderId === id),
       contract: this.store.findOne('contracts', (item) => item.orderId === id),
     };
