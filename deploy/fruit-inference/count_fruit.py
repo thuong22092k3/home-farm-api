@@ -1,6 +1,8 @@
 from functools import lru_cache
 """Count visible on-tree fruit with the CITDET YOLO11m ONNX export."""
 import io
+import base64
+import json
 import sys
 
 import numpy as np
@@ -50,16 +52,26 @@ def analyze(model_path, data):
         remaining = rest[overlap <= 0.45]
         boxes.append((mins[best], maxes[best]))
 
-    from PIL import ImageDraw
+    from PIL import ImageDraw, ImageFont
 
     draw = ImageDraw.Draw(original)
-    for minimum, maximum in boxes:
+    line_width = max(4, original.width // 350)
+    font = ImageFont.load_default(size=max(12, original.width // 120))
+    for index, (minimum, maximum) in enumerate(boxes, start=1):
         left = max(0, min(original.width - 1, round((minimum[0] - offset_x) / scale)))
         top = max(0, min(original.height - 1, round((minimum[1] - offset_y) / scale)))
         right = max(0, min(original.width - 1, round((maximum[0] - offset_x) / scale)))
         bottom = max(0, min(original.height - 1, round((maximum[1] - offset_y) / scale)))
         if right > left and bottom > top:
-            draw.rectangle((left, top, right, bottom), outline=(40, 220, 70), width=max(2, original.width // 500))
+            draw.rectangle((left, top, right, bottom), outline=(0, 0, 0), width=line_width + 2)
+            draw.rectangle((left, top, right, bottom), outline=(40, 255, 70), width=line_width)
+            label = str(index)
+            text_box = draw.textbbox((0, 0), label, font=font)
+            label_width = text_box[2] - text_box[0] + 8
+            label_height = text_box[3] - text_box[1] + 6
+            label_top = top - label_height if top >= label_height else top
+            draw.rectangle((left, label_top, left + label_width, label_top + label_height), fill=(0, 120, 35))
+            draw.text((left + 4, label_top + 2), label, fill=(255, 255, 255), font=font)
     output = io.BytesIO()
     original.save(output, format="JPEG", quality=88, optimize=True)
     return len(boxes), output.getvalue()
@@ -73,4 +85,8 @@ if __name__ == "__main__":
     data = sys.stdin.buffer.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise ValueError("Image too large")
-    print(count(sys.argv[1], data))
+    fruit_count, annotated_image = analyze(sys.argv[1], data)
+    print(json.dumps({
+        "fruitCount": fruit_count,
+        "annotatedImageBase64": base64.b64encode(annotated_image).decode("ascii"),
+    }))

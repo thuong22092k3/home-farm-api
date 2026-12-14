@@ -1,4 +1,4 @@
-import { isPublicFruitImage } from './public-media.js';
+import { createMediaUpload, isPublicFruitImage } from './public-media.js';
 import { execFile } from 'node:child_process';
 import { resolve } from 'node:path';
 
@@ -107,28 +107,51 @@ export async function countDiaryFruit(image: string) {
       chunks.push(value);
     }
 
-    const fruitCount = await new Promise<number>((resolveCount, reject) => {
+    const localResult = await new Promise<{ fruitCount: number; annotatedImageBase64: string }>((resolveCount, reject) => {
       const child = execFile(
         process.env.FRUIT_COUNT_PYTHON || 'python3',
         [resolve('scripts/count-fruit.py'), model],
-        { timeout: 15000, maxBuffer: 64 * 1024 },
+        { timeout: 15000, maxBuffer: 16 * 1024 * 1024 },
         (error, stdout) => {
           if (error) return reject(error);
-          const count = Number(stdout.trim());
-          if (!stdout.trim() || !Number.isSafeInteger(count) || count < 0) {
-            return reject(new Error('Invalid fruit count'));
+          try {
+            const result = JSON.parse(stdout.trim()) as { fruitCount?: unknown; annotatedImageBase64?: unknown };
+            if (!Number.isSafeInteger(result.fruitCount) || Number(result.fruitCount) < 0 ||
+                typeof result.annotatedImageBase64 !== 'string')
+              return reject(new Error('Invalid fruit analysis result'));
+            resolveCount({ fruitCount: Number(result.fruitCount), annotatedImageBase64: result.annotatedImageBase64 });
+          } catch {
+            reject(new Error('Invalid fruit analysis result'));
           }
-          resolveCount(count);
         },
       );
       child.stdin?.on('error', reject);
       child.stdin?.end(Buffer.concat(chunks));
     });
+    let annotatedImageUrl: string | undefined;
+    let annotatedImageStatus: 'UPLOAD_FAILED' | undefined;
+    try {
+      const annotatedBytes = Buffer.from(localResult.annotatedImageBase64, 'base64');
+      const upload = createMediaUpload('image/jpeg', annotatedBytes.byteLength);
+      const form = new FormData();
+      for (const [name, value] of Object.entries(upload.fields)) form.append(name, value);
+      form.append('file', new Blob([new Uint8Array(annotatedBytes)], { type: 'image/jpeg' }), 'fruit-analysis.jpg');
+      const uploaded = await fetch(upload.uploadUrl, {
+        method: 'POST',
+        body: form,
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!uploaded.ok) throw new Error('Annotated image upload failed');
+      annotatedImageUrl = upload.url;
+    } catch {
+      annotatedImageStatus = 'UPLOAD_FAILED';
+    }
     return {
       aiAnalysisStatus: 'COMPLETED',
-      fruitCount,
+      fruitCount: localResult.fruitCount,
       model: fruitModel,
       fruitCountImageUrl: image,
+      ...(annotatedImageUrl ? { annotatedImageUrl } : { annotatedImageStatus: annotatedImageStatus ?? 'UPLOAD_FAILED' }),
     };
   } catch {
     return { aiAnalysisStatus: 'FAILED' };
