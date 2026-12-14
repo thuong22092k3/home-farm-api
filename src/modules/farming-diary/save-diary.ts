@@ -78,7 +78,9 @@ export function saveDiary(store: PlatformStore, body: Record<string, unknown>) {
     plotId: plot.id,
     farmerId: body.farmerId,
     ...(typeof body.orderId === 'string' ? { orderId: body.orderId } : {}),
-    ...(order?.adoptionKind === 'TREE_GROUP' ? { orderTreeGroup: true } : {}),
+    ...(order?.adoptionKind === 'TREE_GROUP' && body.orderTreeGroup === true
+      ? { orderTreeGroup: true }
+      : {}),
     activityType: body.activityType,
     title: body.title,
     description: body.description,

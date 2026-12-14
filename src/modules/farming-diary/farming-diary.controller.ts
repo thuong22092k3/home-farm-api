@@ -20,7 +20,7 @@ import { CurrentUser } from '../../platform/auth/current-user.decorator.js';
 import { PortalAuthGuard } from '../../platform/auth/portal-auth.guard.js';
 import { RolesGuard } from '../../platform/auth/roles.guard.js';
 import { Roles } from '../../platform/auth/roles.decorator.js';
-import { type Entity, orderJournalPlotId } from '../../platform/domain.js';
+import { type Entity, orderInventoryPlotIds, orderJournalPlotId } from '../../platform/domain.js';
 
 function customerDiary(entry: Entity) {
   const {
@@ -101,9 +101,12 @@ export class FarmingDiaryController extends FarmerScope {
         !['CONFIRMED', 'GROWING', 'READY_TO_HARVEST', 'HARVESTED', 'FULFILLING', 'SHIPPING', 'COMPLETED'].includes(String(order.status)))
       throw new NotFoundException('Không tìm thấy nhật ký đơn hàng.');
     const plotId = orderJournalPlotId(order);
+    const journalPlotIds = new Set([plotId, ...orderInventoryPlotIds(order)]);
     return {
       plot: this.store.get('plots', plotId),
-      diaries: this.store.list('diaries', { plotId, orderId: id }).map(customerDiary),
+      diaries: this.store.list('diaries', { orderId: id })
+        .filter((diary) => journalPlotIds.has(String(diary.plotId)))
+        .map(customerDiary),
       iotReadings: this.store.list('iotReadings', { plotId }),
     };
   }

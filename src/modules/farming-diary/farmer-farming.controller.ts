@@ -80,28 +80,38 @@ export class FarmerFarmingController extends FarmerScope {
     @Body() body: Record<string, unknown>,
     @CurrentUser() farmer: Entity,
   ) {
-    this.store.requireFields(body, ['plotId', 'activityType']);
+    this.store.requireFields(body, ['plotId', 'activityType', 'orderId']);
     this.assertOwnsPlot(farmer.id, String(body.plotId));
-    if (body.orderId !== undefined) {
-      if (typeof body.orderId !== 'string')
-        throw new BadRequestException('Invalid order');
-      const order = this.store.get('orders', body.orderId);
-      if (
-        orderJournalPlotId(order) !== body.plotId ||
-        ![
-          'CONFIRMED',
-          'GROWING',
-          'READY_TO_HARVEST',
-          'HARVESTED',
-          'FULFILLING',
-          'SHIPPING',
-          'COMPLETED',
-        ].includes(String(order.status))
-      )
-        throw new BadRequestException(
-          'Diary must belong to the adopted plot on this order',
-        );
-    }
+    if (typeof body.orderId !== 'string')
+      throw new BadRequestException('Chọn đơn nhận nuôi trước khi tạo nhật ký.');
+    const order = this.store.get('orders', body.orderId);
+    const orderPlots = Array.isArray(order.adoptedTreeIds)
+      ? order.adoptedTreeIds
+      : [];
+    const treeSelected = orderPlots.includes(String(body.plotId));
+    if (
+      (orderJournalPlotId(order) !== body.plotId && !treeSelected) ||
+      ![
+        'CONFIRMED',
+        'GROWING',
+        'READY_TO_HARVEST',
+        'HARVESTED',
+        'FULFILLING',
+        'SHIPPING',
+        'COMPLETED',
+      ].includes(String(order.status))
+    )
+      throw new BadRequestException(
+        'Nhật ký phải thuộc lô hoặc cây trong đơn nhận nuôi đã xác nhận.',
+      );
+    if (body.orderTreeGroup !== undefined && typeof body.orderTreeGroup !== 'boolean')
+      throw new BadRequestException('Phạm vi nhật ký của đơn không hợp lệ.');
+    if (body.orderTreeGroup === true && order.adoptionKind !== 'TREE_GROUP')
+      throw new BadRequestException('Chỉ đơn nhóm cây mới có thể ghi nhật ký cho cả đơn.');
+    if (body.orderTreeGroup === true && treeSelected)
+      throw new BadRequestException('Nhật ký cho cả đơn nhóm cây phải chọn phạm vi toàn đơn.');
+    if (order.adoptionKind === 'TREE_GROUP' && !treeSelected && body.orderTreeGroup !== true)
+      throw new BadRequestException('Chọn phạm vi cả đơn hoặc một cây trong nhóm cây.');
     return saveDiary(this.store, { ...body, farmerId: farmer.id });
   }
 
@@ -196,12 +206,36 @@ export class FarmerFarmingController extends FarmerScope {
     const mediaUrls: unknown[] = Array.isArray(diary.mediaUrls)
       ? diary.mediaUrls
       : [];
+    const history = Array.isArray(diary.fruitAnalysisHistory)
+      ? diary.fruitAnalysisHistory.filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+      : [];
+    const currentRunId = typeof diary.fruitAnalysisId === 'string'
+      ? diary.fruitAnalysisId
+      : `legacy-${String(diary.updatedAt ?? diary.createdAt ?? Date.now())}`;
+    if (typeof diary.fruitCountImageUrl === 'string' && !history.some((item) => item.id === currentRunId)) {
+      history.push({
+        id: currentRunId,
+        imageUrl: diary.fruitCountImageUrl,
+        status: String(diary.aiAnalysisStatus ?? 'FAILED'),
+        startedAt: String(diary.updatedAt ?? diary.createdAt ?? new Date().toISOString()),
+        fruitCount: typeof diary.fruitCount === 'number' ? diary.fruitCount : null,
+        confirmedFruitCount: typeof diary.confirmedFruitCount === 'number' ? diary.confirmedFruitCount : null,
+        annotatedImageUrl: typeof diary.annotatedImageUrl === 'string' ? diary.annotatedImageUrl : null,
+        annotatedImageStatus: typeof diary.annotatedImageStatus === 'string' ? diary.annotatedImageStatus : null,
+        farmerValidation: typeof diary.farmerValidation === 'string' ? diary.farmerValidation : null,
+        validatedAt: typeof diary.validatedAt === 'string' ? diary.validatedAt : null,
+      });
+    }
     return updateDiaryAnalysis(this.store, id, {
+      fruitAnalysisHistory: history,
       mediaUrls: [...new Set([...mediaUrls, image])],
       fruitCountImageUrl: image,
       aiAnalysisStatus: 'PENDING',
       fruitCount: null,
       confirmedFruitCount: null,
+      fruitAnalysisId: null,
+      annotatedImageUrl: null,
+      annotatedImageStatus: null,
       validatedAt: null,
       farmerValidation: null,
       analysisClaim: null,
@@ -215,30 +249,41 @@ export class FarmerFarmingController extends FarmerScope {
     @Body() body: Record<string, unknown>,
     @CurrentUser() farmer: Entity,
   ) {
-    const diary = this.journalDetail(id, farmer);
-    if (
-      diary.aiAnalysisStatus !== 'COMPLETED' &&
-      diary.aiAnalysisStatus !== 'FAILED'
-    )
-      throw new ConflictException('Analysis is still in progress');
-    if (typeof diary.fruitCountImageUrl !== 'string')
-      throw new BadRequestException('This diary has no selected image');
-    if (
-      body.imageUrl !== diary.fruitCountImageUrl ||
-      body.fruitCount !== (diary.fruitCount ?? null)
-    )
-      throw new ConflictException(
-        'The analysis changed. Reload the diary and try again.',
-      );
-    const count = body.confirmedFruitCount;
-    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0 || count > 100_000)
-      throw new BadRequestException('Count must be a non-negative integer');
-    const updated = updateDiaryAnalysis(this.store, id, {
-      confirmedFruitCount: count,
-      farmerValidation: count === diary.fruitCount ? 'CONFIRMED' : 'CORRECTED',
-      validatedAt: new Date().toISOString(),
+    return this.store.run(() => {
+      const diary = this.journalDetail(id, farmer);
+      if (
+        diary.aiAnalysisStatus !== 'COMPLETED' &&
+        diary.aiAnalysisStatus !== 'FAILED'
+      )
+        throw new ConflictException('Analysis is still in progress');
+      if (typeof diary.fruitCountImageUrl !== 'string')
+        throw new BadRequestException('This diary has no selected image');
+      if (
+        body.imageUrl !== diary.fruitCountImageUrl ||
+        body.fruitCount !== (diary.fruitCount ?? null)
+      )
+        throw new ConflictException(
+          'The analysis changed. Reload the diary and try again.',
+        );
+      const count = body.confirmedFruitCount;
+      if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0 || count > 100_000)
+        throw new BadRequestException('Count must be a non-negative integer');
+      if (diary.confirmedFruitCount === count) return diary;
+      const history = Array.isArray(diary.fruitAnalysisHistory)
+        ? diary.fruitAnalysisHistory.filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+        : [];
+      const validation = count === diary.fruitCount ? 'CONFIRMED' : 'CORRECTED';
+      const validatedAt = new Date().toISOString();
+      const updated = updateDiaryAnalysis(this.store, id, {
+        confirmedFruitCount: count,
+        farmerValidation: validation,
+        validatedAt,
+        fruitAnalysisHistory: history.map((item) => item.id === diary.fruitAnalysisId
+          ? { ...item, confirmedFruitCount: count, farmerValidation: validation, validatedAt }
+          : item),
+      });
+      notifyFruitCountConfirmed(this.store, updated);
+      return updated;
     });
-    notifyFruitCountConfirmed(this.store, updated);
-    return updated;
   }
 }
