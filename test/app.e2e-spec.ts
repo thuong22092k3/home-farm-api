@@ -969,6 +969,54 @@ describe('AppController (e2e)', () => {
     }
   });
 
+  it('creates a signed VNPay Sandbox checkout and verifies its IPN', async () => {
+    vi.stubEnv('VNPAY_SANDBOX_ENABLED', 'true');
+    vi.stubEnv('VNPAY_TMN_CODE', 'TESTCODE');
+    vi.stubEnv('VNPAY_HASH_SECRET', 'test-vnpay-secret');
+    vi.stubEnv('VNPAY_API_ORIGIN', 'https://api.example.com');
+    vi.stubEnv('VNPAY_FRONTEND_RETURN_URL', 'https://shop.example.com/checkout');
+    const http = request(app.getHttpServer());
+    const store = app.get(PlatformStore);
+    const { body: order } = await http.post('/api/v1/orders')
+      .set('Authorization', bearer('user-customer')).send({
+        plotId: 'plot-tomato-01', planId: 'plan-seasonal', fulfillmentMethod: 'HOME_DELIVERY',
+      }).expect(201);
+    const { body: intent } = await http.post('/api/v1/payments/intents')
+      .set('Authorization', bearer('user-customer'))
+      .send({ orderId: order.id, provider: 'VNPAY' }).expect(201);
+    const checkout = new URL(intent.checkoutUrl);
+    expect(checkout.origin).toBe('https://sandbox.vnpaytest.vn');
+    expect(intent.mode).toBe('VNPAY_SANDBOX');
+    expect(checkout.searchParams.get('vnp_TmnCode')).toBe('TESTCODE');
+    expect(checkout.searchParams.get('vnp_Amount')).toBe(String(order.total * 100));
+    expect(checkout.searchParams.get('vnp_ReturnUrl'))
+      .toBe('https://api.example.com/api/v1/payments/vnpay/return');
+
+    await http.get('/api/v1/payments/vnpay/ipn')
+      .query({ vnp_TxnRef: intent.id, vnp_SecureHash: '0'.repeat(128) })
+      .expect(200).expect({ RspCode: '97', Message: 'Invalid signature' });
+    const callback: Record<string, string> = {
+      vnp_TmnCode: 'TESTCODE', vnp_Amount: String(order.total * 100),
+      vnp_TxnRef: intent.id, vnp_ResponseCode: '00', vnp_TransactionStatus: '00',
+      vnp_TransactionNo: '14523456', vnp_PayDate: '20261216120000',
+    };
+    const encode = (value: string) => encodeURIComponent(value).replace(/%20/g, '+');
+    const data = Object.entries(callback).sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, value]) => `${encode(key)}=${encode(value)}`).join('&');
+    callback.vnp_SecureHash = createHmac('sha512', 'test-vnpay-secret').update(data).digest('hex');
+    await http.get('/api/v1/payments/vnpay/ipn').query(callback)
+      .expect(200).expect({ RspCode: '00', Message: 'Confirm success' });
+    expect(store.get('payments', intent.id)).toMatchObject({
+      status: 'SUCCEEDED', providerReference: '14523456',
+    });
+    expect(store.get('orders', order.id).status).toBe('PAID');
+    await http.get('/api/v1/payments/vnpay/return').query(callback).redirects(0)
+      .expect(302).expect('Location',
+        `https://shop.example.com/checkout?orderId=${order.id}&vnpay=success`);
+    await http.get('/api/v1/payments/vnpay/ipn').query(callback)
+      .expect(200).expect({ RspCode: '02', Message: 'Order already confirmed' });
+  });
+
   it('reconciles a MoMo refund after a timeout without creating a second refund', async () => {
     vi.stubEnv('MOMO_PARTNER_CODE', 'HOMEFARM_TEST');
     vi.stubEnv('MOMO_ACCESS_KEY', 'test-access');
