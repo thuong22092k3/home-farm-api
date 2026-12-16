@@ -123,6 +123,25 @@ For end-to-end testing use one running local API with a public HTTPS tunnel
 for the IPN. Separate Vercel instances can lose access to the in-memory
 order or payment. Late successful payments require reconciliation.
 
+#### Official VNPay test gateway
+
+Keep `PAYMENT_SANDBOX_ENABLED=true`. Add these backend variables:
+
+- `VNPAY_SANDBOX_ENABLED=true`
+- `VNPAY_TMN_CODE` and `VNPAY_HASH_SECRET` from the VNPay test merchant email
+- `VNPAY_URL=https://sandbox.vnpaytest.vn/paymentv2/vpcpay.html`
+- `VNPAY_API_ORIGIN` set to the public HTTPS origin of the running API
+- `VNPAY_FRONTEND_RETURN_URL` set to the public customer checkout URL
+
+Register this public IPN URL in the VNPay Sandbox merchant form:
+`https://<api-origin>/api/v1/payments/vnpay/ipn`. The API creates signed
+VNPay 2.1.0 checkout URLs and validates HMAC-SHA512 on both IPN and browser
+return callbacks. Do not expose `VNPAY_HASH_SECRET` to either frontend.
+
+The demo store is in-memory, so use one long-running API instance or a public
+HTTPS tunnel for reliable end-to-end callback testing. A serverless cold start
+can lose the pending payment before VNPay calls the IPN URL.
+
 Production is deployed to Vercel as a Node.js serverless function through `api/index.ts`.
 
 Required GitHub environment secrets for the `production` environment:

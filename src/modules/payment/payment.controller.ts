@@ -14,6 +14,7 @@ import {
   Patch,
   Post,
   Query,
+  Redirect,
   Req,
   HttpCode,
   UseGuards,
@@ -35,6 +36,11 @@ import {
   processMomoRefund,
   verifyMomoNotification,
 } from './momo-sandbox.js';
+import {
+  createVnpayCheckout,
+  verifyVnpayCallback,
+  vnpayFrontendReturn,
+} from './vnpay-sandbox.js';
 
 const sandboxMethods = new Map([
   ['MOMO', 'Ví MoMo'],
@@ -53,15 +59,37 @@ export class PaymentController {
   async createIntent(
     @Body() body: Record<string, unknown>,
     @CurrentUser() customer: Entity,
+    @Req() request: Request,
   ) {
     const intent = await this.store.run(() =>
       this.prepareIntent(body, customer),
     );
     if (
-      intent.mode !== 'MOMO_SANDBOX' ||
+      (intent.mode !== 'MOMO_SANDBOX' && intent.mode !== 'VNPAY_SANDBOX') ||
       typeof intent.checkoutUrl === 'string'
     )
       return intent;
+
+    if (intent.mode === 'VNPAY_SANDBOX') {
+      const forwarded = request.headers['x-forwarded-for'];
+      const ipAddress =
+        (Array.isArray(forwarded) ? forwarded[0] : forwarded?.split(',')[0])
+          ?.trim() || request.ip || '127.0.0.1';
+      const checkoutUrl = createVnpayCheckout({
+        paymentId: intent.id,
+        orderId: String(intent.orderId),
+        amount: Number(intent.amount),
+        expiresAt: Number(intent.expiresAt),
+        ipAddress,
+      });
+      return this.store.run(() => {
+        const payment = this.store.get('payments', intent.id);
+        if (payment.status !== 'PENDING')
+          throw new BadRequestException('Payment is no longer pending');
+        this.store.update('payments', payment.id, { checkoutUrl });
+        return { ...intent, checkoutUrl };
+      });
+    }
 
     // The pending attempt is committed before calling MoMo. A retry reuses its ID.
     const checkoutUrl = await createMomoCheckout(
@@ -123,6 +151,23 @@ export class PaymentController {
           typeof payment.checkoutUrl === 'string'
             ? payment.checkoutUrl
             : undefined,
+        expiresAt: order.paymentExpiresAt,
+      };
+    }
+    if (provider === 'VNPAY' && process.env.VNPAY_SANDBOX_ENABLED === 'true') {
+      const amount = Number(order.total);
+      if (!Number.isSafeInteger(amount) || amount <= 0)
+        throw new BadRequestException('VNPay requires a positive integer VND amount');
+      const payment = this.store.findOne('payments', (item) =>
+        item.orderId === order.id && item.mode === 'VNPAY_SANDBOX' && item.status === 'PENDING') ??
+        this.store.create('payments', {
+          orderId: order.id, customerId: customer.id, provider, amount,
+          mode: 'VNPAY_SANDBOX', status: 'PENDING',
+        });
+      return {
+        id: payment.id, orderId: order.id, provider, amount,
+        status: payment.status, mode: 'VNPAY_SANDBOX' as const,
+        checkoutUrl: typeof payment.checkoutUrl === 'string' ? payment.checkoutUrl : undefined,
         expiresAt: order.paymentExpiresAt,
       };
     }
@@ -284,6 +329,62 @@ export class PaymentController {
       }
       this.settle(current, order, body.transId);
     });
+  }
+
+  @Get('payments/vnpay/ipn')
+  @ManualPlatformTransaction()
+  @HttpCode(200)
+  async vnpayIpn(@Query() query: Record<string, unknown>) {
+    return this.store.run(() => this.processVnpayCallback(query));
+  }
+
+  @Get('payments/vnpay/return')
+  @ManualPlatformTransaction()
+  @Redirect()
+  async vnpayReturn(@Query() query: Record<string, unknown>) {
+    let orderId: string | undefined;
+    let result: 'success' | 'failed' | 'invalid' = 'invalid';
+    await this.store.run(() => {
+      const response = this.processVnpayCallback(query);
+      const paymentId = typeof query.vnp_TxnRef === 'string' ? query.vnp_TxnRef : undefined;
+      if (paymentId) {
+        const payment = this.store.findOne('payments', (item) => item.id === paymentId);
+        if (payment) orderId = String(payment.orderId);
+      }
+      result = response.RspCode === '00' || response.RspCode === '02'
+        ? query.vnp_ResponseCode === '00' && query.vnp_TransactionStatus === '00'
+          ? 'success' : 'failed'
+        : 'invalid';
+    });
+    return { url: vnpayFrontendReturn(orderId, result), statusCode: 302 };
+  }
+
+  private processVnpayCallback(query: Record<string, unknown>) {
+    if (!verifyVnpayCallback(query)) return { RspCode: '97', Message: 'Invalid signature' };
+    const paymentId = query.vnp_TxnRef;
+    if (typeof paymentId !== 'string') return { RspCode: '01', Message: 'Order not found' };
+    const payment = this.store.findOne('payments', (item) => item.id === paymentId);
+    if (!payment || payment.mode !== 'VNPAY_SANDBOX')
+      return { RspCode: '01', Message: 'Order not found' };
+    if (String(Number(payment.amount) * 100) !== query.vnp_Amount)
+      return { RspCode: '04', Message: 'Invalid amount' };
+    if (payment.status === 'SUCCEEDED')
+      return { RspCode: '02', Message: 'Order already confirmed' };
+    if (query.vnp_ResponseCode !== '00' || query.vnp_TransactionStatus !== '00') {
+      if (payment.status === 'PENDING') this.store.update('payments', payment.id, { status: 'FAILED' });
+      return { RspCode: '00', Message: 'Confirm success' };
+    }
+    const order = this.store.get('orders', String(payment.orderId));
+    if (payment.status !== 'PENDING' || order.status !== 'PENDING_PAYMENT' || this.successfulPayment(order.id)) {
+      this.store.update('payments', payment.id, {
+        status: 'REQUIRES_RECONCILIATION', providerReference: query.vnp_TransactionNo,
+      });
+      this.store.notify(String(order.customerId), 'PAYMENT_REQUIRES_RECONCILIATION',
+        'Đã nhận thông báo thanh toán VNPay. Giao dịch đang được đối soát.', { orderId: order.id });
+      return { RspCode: '00', Message: 'Confirm success' };
+    }
+    this.settle(payment, order, query.vnp_TransactionNo);
+    return { RspCode: '00', Message: 'Confirm success' };
   }
 
   private settle(payment: Entity, order: Entity, providerReference?: unknown) {

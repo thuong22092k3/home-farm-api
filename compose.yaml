@@ -96,6 +96,12 @@ services:
       MOMO_SECRET_KEY: ${MOMO_SECRET_KEY:-}
       MOMO_API_ORIGIN: ${MOMO_API_ORIGIN:-}
       MOMO_RETURN_URL: ${MOMO_RETURN_URL:-}
+      VNPAY_SANDBOX_ENABLED: ${VNPAY_SANDBOX_ENABLED:-false}
+      VNPAY_TMN_CODE: ${VNPAY_TMN_CODE:-}
+      VNPAY_HASH_SECRET: ${VNPAY_HASH_SECRET:-}
+      VNPAY_URL: ${VNPAY_URL:-https://sandbox.vnpaytest.vn/paymentv2/vpcpay.html}
+      VNPAY_API_ORIGIN: ${VNPAY_API_ORIGIN:-}
+      VNPAY_FRONTEND_RETURN_URL: ${VNPAY_FRONTEND_RETURN_URL:-}
 
   farming:
     <<: *backend
